@@ -29,11 +29,28 @@ def choose_reassignment_resolution(duration_s, n_fft=None, hop=None):
     return n_fft, hop
 
 
+def build_tuned_evidence(regular, reassigned, snr):
+    """Exported experimental evidence: no upper clipping, fixed 32 dB scale.
+
+    Keep the frequency-wise floor and positive contrast, but preserve peaks
+    above 32 dB. The SNR mask on reassignment itself is applied upstream.
+    """
+    focused = gaussian_filter(reassigned, (0.9, 0.5), mode="constant")
+    broad = gaussian_filter(regular, (0.0, 0.0), mode="constant")
+    focused_db = 10 * np.log10(np.maximum(focused, 1e-30))
+    broad_db = 10 * np.log10(np.maximum(broad, 1e-30))
+    floor = np.percentile(broad_db, 20, axis=1)
+    evidence = (0.7 * np.maximum(0, focused_db - floor[:, None])
+                + (1.0 - 0.7) * np.maximum(0, broad_db - floor[:, None])) / 32.0
+    evidence[snr < -20.0] *= 0.0
+    return evidence
+
+
 def track_reassigned_ridge(
     y, sr, *, time_mid, duration, seed_freq_hz=None,
     n_fft=None, hop=None, search_margin_ms=None,
     max_step_hz=None, jump_penalty=0.11, gap_penalty=0.65,
-    max_gap_frames=3, snr_min_db=4.0, snr_full_db=16.0,
+    max_gap_frames=3, snr_min_db=10.0, snr_full_db=23.5,
     subbin_refine=True, anchor_time_radius_ms=0.5,
     anchor_freq_radius_khz=12.0, time_bounds_s=None,
     cross_seed_velocity_penalty=0.6, cross_seed_position_penalty=0.01,
@@ -73,7 +90,11 @@ def track_reassigned_ridge(
                 "Did the application pass milliseconds instead of seconds? "
                 f"duration={duration!r}, bounds={time_bounds_s!r}"
             )
-    n_fft, hop = choose_reassignment_resolution(duration, n_fft, hop)
+    # Experimental branch: use the exported fixed grid by default.
+    # Explicit caller overrides still work, including smaller FFTs.
+    n_fft, hop = choose_reassignment_resolution(
+        duration, 512 if n_fft is None else n_fft,
+        28 if hop is None and (n_fft is None or n_fft >= 28) else hop)
     if search_margin_ms is None:
         if time_bounds_s is None:
             search_margin_ms = 1.0
@@ -149,19 +170,7 @@ def track_reassigned_ridge(
     if len(t) < 4 or len(freqs) < 2 or not reassigned.any():
         return None
 
-    # A smooth STFT contribution bridges sparse reassigned pixels. Both
-    # components use a frequency-wise noise floor to suppress fixed tones.
-    focused = gaussian_filter(reassigned, (1.2, 0.7), mode="constant")
-    broad = gaussian_filter(regular, (1.0, 0.5), mode="constant")
-    focused_db = 10 * np.log10(np.maximum(focused, 1e-30))
-    broad_db = 10 * np.log10(np.maximum(broad, 1e-30))
-    floor = np.percentile(broad_db, 20, axis=1)
-    evidence = np.clip(
-        0.65 * np.maximum(0, focused_db - floor[:, None] - 2)
-        + 0.35 * np.maximum(0, broad_db - floor[:, None] - 3),
-        0, 32,
-    ) / 32
-    evidence[snr < 2] *= 0.3
+    evidence = build_tuned_evidence(regular, reassigned, snr)
 
     time_candidates = np.flatnonzero(
         abs(t - time_mid) <= max(anchor_time_radius_ms / 1000.0, hop / (2 * sr))
@@ -373,6 +382,9 @@ def track_reassigned_ridge(
             "refine_endpoints": bool(refine_endpoints),
             "reassignment_n_fft": int(n_fft),
             "reassignment_hop": int(hop),
+            "evidence_profile": "experimental_unclipped_512_h28",
+            "reassignment_snr_min_db": float(snr_min_db),
+            "reassignment_snr_full_db": float(snr_full_db),
             "search_margin_ms": float(search_margin_ms),
             "anchor_time_offset_ms": float((t[anchor_col] - time_mid) * 1000.0),
             "anchor_freq_offset_khz": (

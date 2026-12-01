@@ -151,7 +151,7 @@ def test_seed_radius_and_bounds_in_diagnostics():
     assert curve is not None
     assert abs(diag["anchor_time_offset_ms"]) <= 0.5 + 1e-6
     assert diag["reassignment_n_fft"] == 512
-    assert diag["reassignment_hop"] == 24
+    assert diag["reassignment_hop"] == 28
 
 
 def test_modelling_uses_coarse_time_only_with_its_frequency(monkeypatch):
