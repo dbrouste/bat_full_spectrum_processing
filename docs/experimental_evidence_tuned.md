@@ -16,3 +16,7 @@ Candidate-local floors and frame cropping can differ from a global display.
 Benchmark against the original branch, especially short chirps and weak
 signals, before promotion. The original resolution helper remains available
 for explicit adaptive-grid selection.
+
+## Experiment 02: no endpoint refinement
+
+Default endpoint refinement is disabled in the tracker and both modelling entry points. Explicit opt-in remains available. Other stages and the tuned spectral evidence are unchanged. Compare against commit 4b2943e.

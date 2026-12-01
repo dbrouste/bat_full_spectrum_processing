@@ -41,3 +41,39 @@ def test_tuned_defaults_reach_both_model_entrypoints(monkeypatch):
         tracker.track_reassigned_ridge(y,384000,time_mid=.01,duration=.0008,n_fft=192,hop=16)
     assert calls[-1]["n_fft"] == 192
     assert calls[-1]["hop"] == 16
+
+
+def test_no_endpoint_default_and_explicit_override(monkeypatch):
+    calls = []
+    def observe(*args, **kwargs):
+        calls.append(kwargs["refine_endpoints"])
+        return None
+    monkeypatch.setattr(tracker, "track_reassigned_ridge", observe)
+    y = np.zeros(12000)
+    for model in (process_reassigned_fast, process_full_spectrum):
+        model(y,384000,time_mid=.01,duration=.003,seed_freq_hz=80000)
+        model(y,384000,time_mid=.01,duration=.003,seed_freq_hz=80000,
+              reassignment_refine_endpoints=True)
+    assert calls == [False, True, False, True]
+
+
+def test_tracker_endpoint_stage_is_opt_in(monkeypatch):
+    from bat_analysis import endpoint_refinement
+    calls = []
+    def observe(curve, **kwargs):
+        calls.append(True)
+        return curve, {}
+    monkeypatch.setattr(endpoint_refinement, "refine_ridge_endpoint", observe)
+    sr=384000
+    t=np.arange(int(.020*sr))/sr
+    tau=t-.008
+    y=np.zeros_like(t)
+    active=(tau>=0)&(tau<.003)
+    y[active]=np.sin(2*np.pi*(110000*tau[active]-.5*(45000/.003)*tau[active]**2))
+    kw=dict(time_mid=.0095,duration=.003,seed_freq_hz=85000,time_bounds_s=(.008,.011))
+    diag={}
+    assert tracker.track_reassigned_ridge(y,sr,diagnostics=diag,**kw) is not None
+    assert diag["refine_endpoints"] is False
+    assert not calls
+    assert tracker.track_reassigned_ridge(y,sr,refine_endpoints=True,**kw) is not None
+    assert calls==[True]

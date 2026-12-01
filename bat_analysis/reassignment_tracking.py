@@ -54,7 +54,7 @@ def track_reassigned_ridge(
     subbin_refine=True, anchor_time_radius_ms=0.5,
     anchor_freq_radius_khz=12.0, time_bounds_s=None,
     cross_seed_velocity_penalty=0.6, cross_seed_position_penalty=0.01,
-    prior_horizon_ms=0.55, refine_endpoints=True,
+    prior_horizon_ms=0.55, refine_endpoints=False,
     endpoint_tail_fraction=0.35, complete_ends=True,
     extension_min_snr_db=17.0, peak_anchored_window=False,
     trim_weak_tail=True, tail_min_snr_db=10.0,
