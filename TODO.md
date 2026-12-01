@@ -1,14 +1,3 @@
 # TODO — Bat Full Spectrum Processing
 
-## Benchmark A/B de la suppression d'écho en fin de trajectoire
-
-- [ ] Évaluer l'utilité réelle de `trim_echo_rebound` (`trim_rebound_echo_tail`) après le suivi fréquentiel et l'Endpoint Refinement. Ne pas confondre ce module avec le NMS de détection des candidats.
-- [ ] Utiliser l'intégralité du corpus annoté disponible, conserver les partitions existantes et réserver le test final à la confirmation après décision sur la calibration/validation.
-- [ ] Comparer deux exécutions du même commit avec les mêmes WAV, annotations, paramètres de détection/suivi, graines et appariements de référence : A = module activé (défaut), B = module désactivé (`--no-echo-trim` dans `benchmark.reassignment_detector_seeds`). Ne modifier aucun autre paramètre. Vérifier que l'option est propagée dans le pipeline réellement utilisé par Bat-Acoustic-Analyser ; adapter les autres scripts de benchmark si nécessaire.
-- [ ] Comparer les trajectoires denses avant simplification, y compris les extrémités, et isoler uniquement les chirps dont la trajectoire change (tolérance numérique explicite). Conserver les identifiants stables WAV/session/chirp et signaler séparément les changements d'appariement ou les échecs.
-- [ ] Calculer par chirp le delta du score géométrique de référence (métrique square-normal partagée avec Bat-Chirp-Laboratory), les erreurs fréquentielles et temporelles, notamment l'erreur signée et absolue de fin, le nombre de points retirés et la durée retirée. Enregistrer aussi le SNR et les diagnostics `echo_tail_confidence`. Classer améliorations, dégradations et cas neutres selon une convention de signe documentée.
-- [ ] Produire un rapport global (nombre total, nombre et proportion de chirps modifiés, gains/pertes, distributions des deltas) et un CSV/JSON de revue des seuls cas modifiés, triés par impact géométrique. Réutiliser `benchmark.compare_reports` si compatible, sans se limiter à une comparaison des scores arrondis.
-- [ ] Intégrer ces cas dans l'interface de revue scientifique de Bat-Acoustic-Analyser : spectrogramme commun, trois trajectoires superposées (annotation manuelle, A activé, B désactivé), zoom sur la fin, navigation et décision humaine (A préférable / B préférable / équivalent / incertain), avec commentaire et sauvegarde des décisions.
-- [ ] Sur les cas modifiés, distinguer vraie correction d'écho, troncature d'un vrai chirp et autres erreurs (bruit, harmonique, changement de crête). Décider sur les résultats si le module doit être conservé, ajusté ou désactivé ; ne pas modifier son comportement par défaut avant le benchmark et la revue.
-
-**Livrables attendus :** deux rapports reproductibles avec paramètres/commit, rapport comparatif et cohorte de revue ciblée, décisions humaines, recommandation argumentée.
+- [ ] [Traitement des échos](docs/echo_processing.md) — benchmark A/B du module actuel, développement d'une suppression préventive adaptée à la fréquence, au retard et à la pente (dont les chirps horizontaux), diagnostics et validation scientifique.
