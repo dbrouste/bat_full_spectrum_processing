@@ -24,7 +24,7 @@ def process_reassigned_fast(
     reassignment_n_fft=None,
     reassignment_hop=None,
     reassignment_subbin_refine=True,
-    reassignment_refine_endpoints=True,
+    reassignment_refine_endpoints=False,
     reassignment_complete_ends=True,
     reassignment_extension_min_snr_db=17.0,
     reassignment_trim_weak_tail=True,

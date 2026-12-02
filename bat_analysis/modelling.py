@@ -175,7 +175,7 @@ def process_full_spectrum(
     reassignment_n_fft: int | None = None,
     reassignment_hop: int | None = None,
     reassignment_subbin_refine: bool = True,
-    reassignment_refine_endpoints: bool = True,
+    reassignment_refine_endpoints: bool = False,
     reassignment_complete_ends: bool = True,
     reassignment_extension_min_snr_db: float = 17.0,
     reassignment_trim_weak_tail: bool = True,
