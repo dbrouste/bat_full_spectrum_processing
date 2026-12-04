@@ -59,6 +59,8 @@ def track_reassigned_ridge(
     extension_min_snr_db=17.0, peak_anchored_window=False,
     trim_weak_tail=True, tail_min_snr_db=10.0,
     tail_min_relative_db=-22.0, trim_echo_rebound=True, diagnostics=None,
+    experimental_endpoints=False, experimental_left_snr_db=None,
+    experimental_right_evidence_pct=None,
 ):
     """Return absolute-time ridge [time_s, freq_hz, normalized amplitude].
 
@@ -73,6 +75,9 @@ def track_reassigned_ridge(
     previous margins. Unbounded/oracle-seeded tracking retains its 1.0 ms
     default. The ridge is guided by spectral evidence, not by annotations.
     """
+    if experimental_endpoints:
+        from .asymmetric_endpoints import validate_thresholds
+        validate_thresholds(experimental_left_snr_db, experimental_right_evidence_pct)
     _profile_start = time.perf_counter() if diagnostics is not None else None
     # Prevent the historically observed ms-vs-s mistake from expanding
     # a 2 ms chirp into a multi-second FFT/DP search (thousands of frames).
@@ -321,7 +326,9 @@ def track_reassigned_ridge(
         curve, completion_diag = extend_ridge_edges(
             y, sr, curve, bounds_s=(start, stop),
             n_fft=n_fft, hop=hop,
-            min_snr_db=extension_min_snr_db,
+            # Fixed permissive probe, independent of the swept final thresholds.
+            # Geometry, bounded window and all downstream safety guards remain.
+            min_snr_db=0.0 if experimental_endpoints else extension_min_snr_db,
             return_diagnostics=True,
         )
     _profile_completed = time.perf_counter() if diagnostics is not None else None
@@ -352,6 +359,17 @@ def track_reassigned_ridge(
         from .ridge_confidence import trim_rebound_echo_tail
         curve, echo_diag = trim_rebound_echo_tail(
             curve, return_diagnostics=True,
+        )
+    experimental_diag = None
+    if experimental_endpoints:
+        from .asymmetric_endpoints import refine_asymmetric_endpoints
+        curve, experimental_diag = refine_asymmetric_endpoints(
+            curve, times_s=t, freqs_hz=freqs, evidence=evidence, snr_db=snr,
+            anchor_time_s=float(t[anchor_col]),
+            left_snr_db=experimental_left_snr_db,
+            right_evidence_pct=experimental_right_evidence_pct,
+            min_points=3 if duration < 0.0012 else 4,
+            min_duration_s=minimum_duration,
         )
     if diagnostics is not None:
         _profile_end = time.perf_counter()
@@ -392,9 +410,13 @@ def track_reassigned_ridge(
                 if seed_freq_hz is not None and np.isfinite(seed_freq_hz) else None
             ),
             "reassignment_valid_fraction": r["valid_fraction"],
-            "model_success": True,
-            "final_points": int(len(curve)),
+            "model_success": curve is not None,
+            "final_points": int(len(curve)) if curve is not None else 0,
         })
+        if experimental_endpoints:
+            diagnostics["experimental_endpoint_refinement"] = experimental_diag
+            if curve is None:
+                diagnostics["stop_reason"] = experimental_diag["stop_reason"]
     return curve
 
 
