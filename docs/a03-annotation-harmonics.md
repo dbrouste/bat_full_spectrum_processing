@@ -24,3 +24,17 @@ rapports isolés de 3:2 laissent le rang inconnu. Un écho décalé hors du coul
 fréquentiel est rejeté. Un écho ou un autre chirp dont la trajectoire reste
 dans ce couloir peut encore produire une proposition. Les seuils sont
 exploratoires et devront être vérifiés en D03.2 sur le corpus réel.
+
+## Enrichissement des annotations existantes
+
+Afficher le bilan avant écriture, puis demander une copie enrichie :
+
+```powershell
+python -m benchmark.apply_annotation_harmonics annotations.json harmonics-a03.json
+python -m benchmark.apply_annotation_harmonics annotations.json harmonics-a03.json --output annotations-enrichies.json
+```
+
+Le rapport doit correspondre à l'empreinte du JSON source. Les résultats
+sont ajoutés sous `harmonic` avec le statut `proposed`. Une décision
+déjà enregistrée est conservée. La commande conserve le fichier d'origine
+et refuse d'écraser une sortie existante.
