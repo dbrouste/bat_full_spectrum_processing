@@ -72,7 +72,7 @@ def trim_weak_right_tail(
     min_snr_db=10.0, min_relative_db=-22.0,
     min_weak_points=4, min_keep_points=8, max_trim_fraction=0.45,
     late_gap_min_fraction=0.60,
-    return_diagnostics=False,
+    return_diagnostics=False, anchor_time_s=None,
 ):
     """Remove a weak suffix or a late power collapse preceding a false rejoin.
 
@@ -84,6 +84,8 @@ def trim_weak_right_tail(
     Unlike a suffix-only check, a late run of weak-power frames also stops
     the curve if it subsequently joins another, seemingly strong ridge.
     Early gaps and short late gaps remain untouched.
+    An optional automatic anchor prevents cuts before that observed point;
+    all existing support checks after the anchor remain active.
     """
     x = np.asarray(curve, dtype=float)
     t = np.asarray(times_s, dtype=float)
@@ -114,6 +116,13 @@ def trim_weak_right_tail(
         "min_snr_db": float(min_snr_db),
         "min_relative_db": float(min_relative_db),
     }
+    anchor_index = None
+    if anchor_time_s is not None:
+        if not np.isfinite(anchor_time_s) or not x[0, 0] <= anchor_time_s <= x[-1, 0]:
+            raise ValueError("confidence anchor must lie on the observed time interval")
+        anchor_index = int(np.argmin(abs(x[:, 0] - anchor_time_s)))
+        diag.update(anchor_time_s=float(anchor_time_s), anchor_index=anchor_index,
+                    anchor_preserved=True)
     if len(x) < max(12, min_keep_points + min_weak_points):
         return (x.copy(), diag) if return_diagnostics else x.copy()
 
@@ -149,6 +158,8 @@ def trim_weak_right_tail(
         min_keep_points,
         int(np.ceil(len(x) * (1.0 - max_trim_fraction))),
     )
+    if anchor_index is not None:
+        minimum_keep = max(minimum_keep, anchor_index + 1)
     keep = len(x)
     if weak_suffix >= min_weak_points:
         keep = max(len(x) - weak_suffix, minimum_keep)
@@ -165,6 +176,8 @@ def trim_weak_right_tail(
         int(np.ceil(len(x) * late_gap_min_fraction)),
         int(np.argmax(local_power)) + 1,
     )
+    if anchor_index is not None:
+        late_start = max(late_start, anchor_index + 1)
     for pos in range(late_start, len(x) - min_weak_points):
         if (np.all(weak_power[pos:pos + min_weak_points])
                 and np.any(~weak_power[pos + min_weak_points:])):
