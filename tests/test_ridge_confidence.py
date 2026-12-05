@@ -165,3 +165,48 @@ def test_preserves_normal_jitter_and_unestablished_rebounds(change):
     np.testing.assert_array_equal(result, curve)
     assert diagnostics["trimmed_right_points"] == 0
     assert diagnostics["trim_reason"] is None
+
+
+def test_optional_anchor_prevents_late_gap_from_deleting_seed():
+    curve,t,f,power,snr=sample_track(all_strong=True)
+    weaken_points(curve,t,f,power,snr,35,41)
+    legacy=trim_weak_right_tail(curve,times_s=t,freqs_hz=f,stft_power=power,snr_db=snr)
+    assert legacy[-1,0]<curve[44,0]
+    guarded,d=trim_weak_right_tail(curve,times_s=t,freqs_hz=f,
+        stft_power=power,snr_db=snr,anchor_time_s=curve[44,0],return_diagnostics=True)
+    np.testing.assert_array_equal(guarded,curve)
+    assert d['anchor_index']==44 and d['anchor_preserved']
+
+
+def test_optional_anchor_keeps_guard_active_after_seed():
+    curve,t,f,power,snr=sample_track(all_strong=True)
+    weaken_points(curve,t,f,power,snr,35,41)
+    result,d=trim_weak_right_tail(curve,times_s=t,freqs_hz=f,
+        stft_power=power,snr_db=snr,anchor_time_s=curve[20,0],return_diagnostics=True)
+    np.testing.assert_array_equal(result,curve[:35])
+    assert d['trim_reason']=='late_power_gap'
+    assert result[-1,0]>=curve[20,0]
+
+
+def test_anchor_preserves_observed_seed_in_weak_suffix_without_changing_points():
+    curve,t,f,power,snr=sample_track(weak_tail=20)
+    before=curve.copy()
+    result,d=trim_weak_right_tail(curve,times_s=t,freqs_hz=f,
+        stft_power=power,snr_db=snr,anchor_time_s=curve[47,0],return_diagnostics=True)
+    np.testing.assert_array_equal(result,before[:48])
+    np.testing.assert_array_equal(curve,before)
+    assert d['trim_reason']=='weak_right_suffix'
+
+
+@pytest.mark.parametrize('anchor',[float('nan'),0.,1.])
+def test_anchor_must_be_finite_and_inside_observed_track(anchor):
+    curve,t,f,power,snr=sample_track(all_strong=True)
+    with pytest.raises(ValueError,match='anchor'):
+        trim_weak_right_tail(curve,times_s=t,freqs_hz=f,stft_power=power,snr_db=snr,anchor_time_s=anchor)
+
+
+def test_anchor_mode_cannot_accidentally_enable_for_baseline():
+    from bat_analysis.reassignment_tracking import track_reassigned_ridge
+    with pytest.raises(ValueError,match='requires experimental'):
+        track_reassigned_ridge(np.zeros(2048),384000,time_mid=.002,duration=.002,
+                               experimental_anchor_preserving_confidence=True)
