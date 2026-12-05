@@ -61,6 +61,7 @@ def track_reassigned_ridge(
     tail_min_relative_db=-22.0, trim_echo_rebound=True, diagnostics=None,
     experimental_endpoints=False, experimental_left_snr_db=None,
     experimental_right_evidence_pct=None,
+    experimental_anchor_preserving_confidence=False,
 ):
     """Return absolute-time ridge [time_s, freq_hz, normalized amplitude].
 
@@ -75,6 +76,8 @@ def track_reassigned_ridge(
     previous margins. Unbounded/oracle-seeded tracking retains its 1.0 ms
     default. The ridge is guided by spectral evidence, not by annotations.
     """
+    if experimental_anchor_preserving_confidence and not experimental_endpoints:
+        raise ValueError("anchor-preserving confidence requires experimental endpoints")
     if experimental_endpoints:
         from .asymmetric_endpoints import validate_thresholds
         validate_thresholds(experimental_left_snr_db, experimental_right_evidence_pct)
@@ -343,6 +346,7 @@ def track_reassigned_ridge(
             stft_power=regular, snr_db=snr,
             min_snr_db=tail_min_snr_db,
             min_relative_db=tail_min_relative_db,
+            **({"anchor_time_s": float(t[anchor_col])} if experimental_anchor_preserving_confidence else {}),
             return_diagnostics=True,
         )
     _profile_trimmed = time.perf_counter() if diagnostics is not None else None
