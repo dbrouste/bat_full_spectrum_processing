@@ -73,7 +73,7 @@ def test_subbin_refinement_keeps_path_but_refines_frequency():
                                 - .5 * (50000 / .003) * tau ** 2))
              * np.sin(np.pi * tau / .003) ** 2)
     args = dict(time_mid=.0065, duration=.003, seed_freq_hz=85000,
-                n_fft=512, hop=24)
+                n_fft=512, hop=24, right_lookahead_frames=None)
     raw = track_reassigned_ridge(x, sr, subbin_refine=False, **args)
     precise = track_reassigned_ridge(x, sr, subbin_refine=True, **args)
     assert raw is not None and precise is not None
@@ -203,16 +203,15 @@ def test_cross_seed_penalty_validation_and_diagnostics():
     assert legacy_slope is not None
 
 
-def test_right_lookahead_is_opt_in_and_tracks_a_clean_sweep():
+def test_four_frame_right_lookahead_is_default_and_tracks_a_clean_sweep():
     sr = 384000
     t = np.arange(int(0.015 * sr)) / sr
     audio = np.sin(2 * np.pi * (90000 * t - 2e6 * t**2))
     options = dict(time_mid=0.007, duration=0.006, seed_freq_hz=62000)
-    baseline = track_reassigned_ridge(audio, sr, **options)
-    explicit_default = track_reassigned_ridge(audio, sr, right_lookahead_frames=None, **options)
-    np.testing.assert_array_equal(explicit_default, baseline)
-
-    result = track_reassigned_ridge(audio, sr, right_lookahead_frames=10, **options)
+    result = track_reassigned_ridge(audio, sr, **options)
+    explicit_four = track_reassigned_ridge(audio, sr, right_lookahead_frames=4, **options)
+    np.testing.assert_array_equal(result, explicit_four)
+    assert track_reassigned_ridge(audio, sr, right_lookahead_frames=None, **options) is not None
     assert result is not None
     right = result[result[:, 0] >= options["time_mid"]]
     assert len(right) >= 10
