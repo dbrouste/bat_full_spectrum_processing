@@ -60,7 +60,7 @@ def track_reassigned_ridge(
     trim_weak_tail=True, tail_min_snr_db=10.0,
     tail_min_relative_db=-22.0, trim_echo_rebound=True, diagnostics=None,
     experimental_endpoints=False, experimental_left_snr_db=None,
-    experimental_right_evidence_pct=None, right_lookahead_frames=None,
+    experimental_right_evidence_pct=None, right_lookahead_frames=4,
 ):
     """Return absolute-time ridge [time_s, freq_hz, normalized amplitude].
 
@@ -68,7 +68,8 @@ def track_reassigned_ridge(
     chirp is non-increasing in frequency. No annotations are used at inference.
     Input time_mid and duration are in seconds. Setting right_lookahead_frames
     limits each rightward decision to that many frames, counting the candidate
-    frame. The leftward anchor approach still uses the global optimization.
+    frame (four by default). Pass None for global rightward optimization.
+    The leftward anchor approach still uses the global optimization.
 
     Detector time bounds often cover only the most energetic part of a full
     FM sweep. A bounded candidate gets 1.5 ms of search margin per side, rising
