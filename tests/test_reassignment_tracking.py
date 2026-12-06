@@ -201,3 +201,23 @@ def test_cross_seed_penalty_validation_and_diagnostics():
         y, sr, cross_seed_velocity_penalty=0.0,
         cross_seed_position_penalty=0.0, **kwargs)
     assert legacy_slope is not None
+
+
+def test_right_lookahead_is_opt_in_and_tracks_a_clean_sweep():
+    sr = 384000
+    t = np.arange(int(0.015 * sr)) / sr
+    audio = np.sin(2 * np.pi * (90000 * t - 2e6 * t**2))
+    options = dict(time_mid=0.007, duration=0.006, seed_freq_hz=62000)
+    baseline = track_reassigned_ridge(audio, sr, **options)
+    explicit_default = track_reassigned_ridge(audio, sr, right_lookahead_frames=None, **options)
+    np.testing.assert_array_equal(explicit_default, baseline)
+
+    result = track_reassigned_ridge(audio, sr, right_lookahead_frames=10, **options)
+    assert result is not None
+    right = result[result[:, 0] >= options["time_mid"]]
+    assert len(right) >= 10
+    expected_hz = 90000 - 4e6 * right[:, 0]
+    assert np.median(np.abs(right[:, 1] - expected_hz)) < 2000
+
+    with pytest.raises(ValueError, match="right_lookahead_frames"):
+        track_reassigned_ridge(audio, sr, right_lookahead_frames=0, **options)

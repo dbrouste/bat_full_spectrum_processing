@@ -60,13 +60,15 @@ def track_reassigned_ridge(
     trim_weak_tail=True, tail_min_snr_db=10.0,
     tail_min_relative_db=-22.0, trim_echo_rebound=True, diagnostics=None,
     experimental_endpoints=False, experimental_left_snr_db=None,
-    experimental_right_evidence_pct=None,
+    experimental_right_evidence_pct=None, right_lookahead_frames=None,
 ):
     """Return absolute-time ridge [time_s, freq_hz, normalized amplitude].
 
     The optimization uses frequency and velocity as states. The forward-time
     chirp is non-increasing in frequency. No annotations are used at inference.
-    Input time_mid and duration are in seconds.
+    Input time_mid and duration are in seconds. Setting right_lookahead_frames
+    limits each rightward decision to that many frames, counting the candidate
+    frame. The leftward anchor approach still uses the global optimization.
 
     Detector time bounds often cover only the most energetic part of a full
     FM sweep. A bounded candidate gets 1.5 ms of search margin per side, rising
@@ -100,6 +102,12 @@ def track_reassigned_ridge(
     n_fft, hop = choose_reassignment_resolution(
         duration, 512 if n_fft is None else n_fft,
         28 if hop is None and (n_fft is None or n_fft >= 28) else hop)
+    if right_lookahead_frames is not None and (
+        isinstance(right_lookahead_frames, (bool, np.bool_))
+        or not isinstance(right_lookahead_frames, (int, np.integer))
+        or right_lookahead_frames < 1
+    ):
+        raise ValueError("right_lookahead_frames must be a positive integer or None")
     if search_margin_ms is None:
         if time_bounds_s is None:
             search_margin_ms = 1.0
@@ -279,6 +287,50 @@ def track_reassigned_ridge(
                 break
         return path
 
+    def follow_right_locally(prior_velocity):
+        """Commit one transition at a time using a rolling score horizon."""
+        reward = 2.5 * evidence[:, anchor_col + 1:] - gap_penalty
+        depths = np.arange(1, reward.shape[1] + 1)
+        if prior_velocity is not None:
+            early = depths * dt < prior_horizon_ms / 1000.0
+            predicted_rows = anchor_row - prior_velocity * depths[early]
+            reward[:, early] -= cross_seed_position_penalty * (
+                np.arange(rows)[:, None] - predicted_rows
+            ) ** 2
+
+        next_rows = np.arange(rows)[:, None] - velocities
+        valid = next_rows >= 0
+        next_rows = np.maximum(next_rows, 0)
+        slope_cost = jump_penalty * (velocities[:, None] - velocities) ** 2
+        initial_cost = np.zeros(len(velocities))
+        if prior_velocity is not None:
+            initial_cost = cross_seed_velocity_penalty * (velocities - prior_velocity) ** 2
+        cost = np.min(slope_cost + initial_cost, axis=1)
+
+        row = anchor_row
+        path = []
+        cumulative = 0.0
+        best_score = -np.inf
+        best_length = 0
+        for i in range(reward.shape[1]):
+            stop = min(i + right_lookahead_frames, reward.shape[1])
+            future = np.zeros((rows, len(velocities)))
+            for j in range(stop - 1, i, -1):
+                options = reward[next_rows, j] + future[next_rows, velocities]
+                options[~valid] = -np.inf
+                future = np.max(options[:, :, None] - slope_cost, axis=1)
+            options = reward[next_rows[row], i] + future[next_rows[row], velocities] - cost
+            options[~valid[row]] = -np.inf
+            velocity = int(np.argmax(options))
+            row = int(next_rows[row, velocity])
+            cumulative += reward[row, i] - cost[velocity]
+            cost = slope_cost[:, velocity]
+            path.append((anchor_col + i + 1, row))
+            if cumulative > best_score:
+                best_length = len(path)
+                best_score = cumulative
+        return path[:best_length]
+
     _profile_dp_begin = time.perf_counter() if diagnostics is not None else None
     left = follow(-1)
     prior_velocity = None
@@ -288,8 +340,9 @@ def track_reassigned_ridge(
         prior_velocity = float(np.clip(
             np.median(-np.diff(last_rows)), 0, max_velocity
         ))
-    path = sorted(set(left + [(anchor_col, anchor_row)]
-                      + follow(1, prior_velocity)))
+    right = (follow(1, prior_velocity) if right_lookahead_frames is None
+             else follow_right_locally(prior_velocity))
+    path = sorted(set(left + [(anchor_col, anchor_row)] + right))
     _profile_dp_end = time.perf_counter() if diagnostics is not None else None
     if len(path) < (3 if duration < 0.0012 else 4):
         if diagnostics is not None:
@@ -404,6 +457,7 @@ def track_reassigned_ridge(
             "reassignment_snr_min_db": float(snr_min_db),
             "reassignment_snr_full_db": float(snr_full_db),
             "search_margin_ms": float(search_margin_ms),
+            "right_lookahead_frames": right_lookahead_frames,
             "anchor_time_offset_ms": float((t[anchor_col] - time_mid) * 1000.0),
             "anchor_freq_offset_khz": (
                 float((freqs[anchor_row] - seed_freq_hz) / 1000.0)
