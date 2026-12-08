@@ -39,3 +39,16 @@ left trimming, harmonic isolation, missing support, unavailable maxima, immutabl
 inputs, seed identity, existing guard order, a threshold-independent provisional
 path, and disabled-mode equivalence. This implementation does not estimate useful
 thresholds or demonstrate a corpus improvement. D04.1b remains a separate sweep.
+
+## Experimental normal edge completion
+
+On the experiment branch, `experimental_endpoints=True` uses the tuned
+Evidence map for edge completion. Each step fits the four most recent
+observations on that side and probes the normal in coordinates scaled by
+0.5 ms and 5 kHz. The probe is limited to 0.6 normalized units and half a
+hop in time on each side of the predicted point. Evidence, SNR and STFT
+power are interpolated at the sampled coordinates. The core path and
+endpoint rules are shared with the vertical experiment.
+
+Use `normal_edge_completion=False` with the same endpoint options to run
+the vertical version on the same candidates and annotations.

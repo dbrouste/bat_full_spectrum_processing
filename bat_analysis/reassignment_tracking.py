@@ -61,6 +61,7 @@ def track_reassigned_ridge(
     tail_min_relative_db=-22.0, trim_echo_rebound=True, diagnostics=None,
     experimental_endpoints=False, experimental_left_snr_db=None,
     experimental_right_evidence_pct=None, right_lookahead_frames=4,
+    normal_edge_completion=None,
 ):
     """Return absolute-time ridge [time_s, freq_hz, normalized amplitude].
 
@@ -70,6 +71,8 @@ def track_reassigned_ridge(
     limits each rightward decision to that many frames, counting the candidate
     frame (four by default). Pass None for global rightward optimization.
     The leftward anchor approach still uses the global optimization.
+    Experimental endpoints use normal edge completion on this branch.
+    Pass normal_edge_completion=False to compare against vertical completion.
 
     Detector time bounds often cover only the most energetic part of a full
     FM sweep. A bounded candidate gets 1.5 ms of search margin per side, rising
@@ -375,7 +378,17 @@ def track_reassigned_ridge(
     curve = np.column_stack([t[col_idx], ridge_frequencies, amplitude])
     _profile_path = time.perf_counter() if diagnostics is not None else None
     completion_diag = None
-    if complete_ends and len(curve) >= 3:
+    if normal_edge_completion is None:
+        normal_edge_completion = experimental_endpoints
+    if complete_ends and normal_edge_completion:
+        from .ridge_completion import extend_ridge_along_normal
+        curve, completion_diag = extend_ridge_along_normal(
+            curve, times_s=t, freqs_hz=freqs, evidence=evidence, snr_db=snr,
+            stft_power=regular,
+            min_snr_db=0.0 if experimental_endpoints else extension_min_snr_db,
+            max_weak_frames=4 if experimental_endpoints else 2,
+        )
+    elif complete_ends:
         from .ridge_completion import extend_ridge_edges
         curve, completion_diag = extend_ridge_edges(
             y, sr, curve, bounds_s=(start, stop),

@@ -6,7 +6,7 @@ outside the recording. All times are absolute (seconds).
 from __future__ import annotations
 
 import numpy as np
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import gaussian_filter, map_coordinates
 from scipy.signal import stft
 
 
@@ -175,3 +175,86 @@ def extend_ridge_edges(y, sr, curve, *, bounds_s, n_fft=512, hop=24,
         )),
     }
     return (completed, diag) if return_diagnostics else completed
+
+
+def extend_ridge_along_normal(curve, *, times_s, freqs_hz, evidence,
+                              snr_db, stft_power, min_snr_db,
+                              max_weak_frames, min_extension_points=5):
+    """Extend a descending ridge on the same evidence grid used for trimming."""
+    dt_ref, df_ref = 0.0005, 5000.0
+    hop = float(times_s[1] - times_s[0])
+    offsets = np.linspace(-1.0, 1.0, 49)
+    time_indices = np.arange(len(times_s))
+    freq_indices = np.arange(len(freqs_hz))
+    power_scale = max(float(stft_power.max()), 1e-30)
+
+    def side(direction):
+        ordered = curve if direction == 1 else curve[::-1]
+        history = list(ordered[-4:, :2])
+        last_time, last_freq = history[-1]
+        edge = last_time
+        frames = times_s[::direction]
+        saved = []
+        missing = skipped = 0
+        for center in frames[(frames - edge) * direction > 0]:
+            if (center - last_time) * direction <= 0:
+                continue
+            fit_t, fit_f = np.asarray(history[-4:]).T
+            slope = np.polyfit((fit_t - last_time) / dt_ref, fit_f / df_ref, 1)[0]
+            if slope >= -0.01:
+                break
+            normal = np.array([-slope, 1.0]) / np.hypot(slope, 1.0)
+            radius = min(0.6, hop / (2 * dt_ref * normal[0]))
+            steps = offsets * radius
+            sample_t = center + steps * normal[0] * dt_ref
+            predicted_f = last_freq + slope * (center - last_time) * df_ref / dt_ref
+            sample_f = predicted_f + steps * normal[1] * df_ref
+            valid = (
+                ((sample_t - last_time) * direction > 0)
+                & (abs(sample_t - edge) <= 0.005)
+                & (sample_t >= times_s[0]) & (sample_t <= times_s[-1])
+                & (sample_f >= freqs_hz[0]) & (sample_f <= freqs_hz[-1])
+                & ((sample_f - last_freq) * direction <= 750)
+            )
+            coords = (
+                np.interp(sample_f, freqs_hz, freq_indices),
+                np.interp(sample_t, times_s, time_indices),
+            )
+            support = map_coordinates(evidence, coords, order=1)
+            local_snr = map_coordinates(snr_db, coords, order=1)
+            valid &= (support > 0) & (local_snr >= min_snr_db)
+            if not valid.any():
+                missing += 1
+                skipped += 1
+                if missing > max_weak_frames:
+                    break
+                continue
+            best = int(np.argmax(np.where(valid, support, -np.inf)))
+            last_time, last_freq = sample_t[best], sample_f[best]
+            power = map_coordinates(stft_power, np.asarray(coords)[:, best:best + 1],
+                                    order=1)[0]
+            saved.append((last_time, last_freq, np.sqrt(power / power_scale)))
+            history = [*history[-3:], (last_time, last_freq)]
+            missing = 0
+        return (saved if len(saved) >= min_extension_points else []), skipped
+
+    before, skipped_left = side(-1)
+    after, skipped_right = side(1)
+    completed = np.concatenate((
+        np.asarray(before[::-1]).reshape(-1, 3),
+        curve,
+        np.asarray(after).reshape(-1, 3),
+    ))
+    return completed, {
+        "search_direction": "local_normal",
+        "left_points": len(before),
+        "right_points": len(after),
+        "weak_skipped_left": skipped_left,
+        "weak_skipped_right": skipped_right,
+        "min_snr_db": float(min_snr_db),
+        "start_time_s": float(completed[0, 0]),
+        "end_time_s": float(completed[-1, 0]),
+        "coverage_fraction": float(
+            (completed[-1, 0] - completed[0, 0]) / (times_s[-1] - times_s[0])
+        ),
+    }

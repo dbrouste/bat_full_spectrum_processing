@@ -93,3 +93,28 @@ def test_completion_can_be_disabled_in_public_tracker(monkeypatch):
     signature = inspect.signature(reassignment_tracking.track_reassigned_ridge)
     assert signature.parameters["complete_ends"].default is True
     assert "peak_anchored_window" in signature.parameters
+
+
+def test_normal_completion_samples_tuned_evidence_at_subframe_times():
+    from bat_analysis.ridge_completion import extend_ridge_along_normal
+
+    times = np.linspace(0, 0.004, 161)
+    freqs = np.linspace(50000, 140000, 181)
+    ridge = 125000 - 15e6 * times
+    evidence = np.exp(-0.5 * ((freqs[:, None] - ridge) / 750) ** 2)
+    seed = slice(60, 68)
+    curve = np.column_stack((times[seed], ridge[seed] - 650, np.ones(8)))
+    completed, diagnostics = extend_ridge_along_normal(
+        curve, times_s=times, freqs_hz=freqs, evidence=evidence,
+        snr_db=20 * evidence, stft_power=evidence, min_snr_db=10,
+        max_weak_frames=2,
+    )
+
+    left = diagnostics["left_points"]
+    right = diagnostics["right_points"]
+    assert left >= 5 and right >= 5
+    np.testing.assert_array_equal(completed[left:left + len(curve)], curve)
+    assert np.all(np.diff(completed[:, 0]) > 0)
+    added = np.concatenate((completed[:left], completed[-right:]))
+    assert np.any(np.min(abs(added[:, 0, None] - times), axis=1) > 1e-6)
+    assert np.max(abs(added[:, 1] - (125000 - 15e6 * added[:, 0]))) < 1000
