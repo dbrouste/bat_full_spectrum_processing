@@ -383,6 +383,7 @@ def track_reassigned_ridge(
             # Fixed permissive probe, independent of the swept final thresholds.
             # Geometry, bounded window and all downstream safety guards remain.
             min_snr_db=0.0 if experimental_endpoints else extension_min_snr_db,
+            max_weak_frames=4 if experimental_endpoints else 2,
             return_diagnostics=True,
         )
     _profile_completed = time.perf_counter() if diagnostics is not None else None

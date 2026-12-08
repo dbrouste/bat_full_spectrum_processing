@@ -18,6 +18,7 @@ def fixture_profiles(e=None, snr=None):
 
 def test_separate_left_snr_and_right_evidence_keep_exact_interior():
     x,kw=fixture_profiles()
+    x[:, 1] = np.clip(78000. - 1500. * (np.arange(len(x)) - 4), 70000., 80000.)
     out,diag=refine(x,**kw)
     np.testing.assert_array_equal(out,x[3:8])
     assert diag['evidence_max']==1 and diag['normalization_frozen']
@@ -40,6 +41,7 @@ def test_normalization_is_not_recomputed_after_left_peak_removed():
 
 def test_weak_gap_cannot_rejoin_later_strong_noise():
     x,kw=fixture_profiles()
+    x[:, 1] = np.clip(78000. - 1500. * (np.arange(len(x)) - 4), 70000., 80000.)
     out,_=refine(x,**kw)
     assert out[-1,0]==x[7,0]
     assert np.all(out[:,0]<x[10,0])
@@ -65,6 +67,7 @@ def test_unavailable_maximum_rejects_explicitly(kind):
 
 def test_missing_support_stops_without_mutating_read_only_inputs():
     x,kw=fixture_profiles();kw['snr_db'][:,2]=np.nan
+    x[:, 1] = np.clip(78000. - 1500. * (np.arange(len(x)) - 4), 70000., 80000.)
     original=x.copy()
     for a in [x,kw['evidence'],kw['snr_db']]:a.setflags(write=False)
     out,_=refine(x,**kw)
@@ -139,3 +142,26 @@ def test_enabled_mode_requires_explicit_parameters():
     y,sr,kw=synthetic_audio()
     with pytest.raises(ValueError,match='require both'):
         track_reassigned_ridge(y,sr,experimental_endpoints=True,**kw)
+
+
+
+def test_pre_peak_dip_keeps_the_observed_curve_to_first_post_peak_crossing():
+    x, kw = fixture_profiles(e=[.1,.2,.4,.5,.3,.2,.8,1.,.5,.3,.9,.9])
+    out, diag = refine(x, **kw)
+    np.testing.assert_array_equal(out, x[3:9])
+    assert diag['right_scan_start_index'] == 7
+
+
+def test_missing_evidence_prevents_a_jump_to_the_peak():
+    x, kw = fixture_profiles(e=[.1,.2,.4,.5,.7,.8,.9,np.nan,1.,.8,.7,.6])
+    out, diag = refine(x, **kw)
+    assert diag['right_scan_start_index'] == 4
+    assert out[-1, 0] < x[6, 0]
+
+
+def test_post_peak_variation_cuts_a_nearly_horizontal_tail():
+    x, kw = fixture_profiles()
+    out, diag = refine(x, **kw)
+    np.testing.assert_array_equal(out, x[3:7])
+    assert diag['right_variation_index'] == 6
+    assert diag['right_variation_drop_pct'] == pytest.approx(70.0)
