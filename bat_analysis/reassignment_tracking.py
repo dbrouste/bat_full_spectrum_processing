@@ -61,7 +61,7 @@ def track_reassigned_ridge(
     tail_min_relative_db=-22.0, trim_echo_rebound=True, diagnostics=None,
     experimental_endpoints=False, experimental_left_snr_db=None,
     experimental_right_evidence_pct=None, right_lookahead_frames=4,
-    normal_edge_completion=None,
+    normal_edge_completion=None, endpoint_score_config=None,
 ):
     """Return absolute-time ridge [time_s, freq_hz, normalized amplitude].
 
@@ -74,6 +74,9 @@ def track_reassigned_ridge(
     Experimental endpoints use a default ridge step limit of 6 kHz per frame
     and normal edge completion. Pass max_step_hz to override the step limit.
     Pass normal_edge_completion=False to compare against vertical completion.
+    With diagnostics, pass endpoint_stop_score.V0_REVIEW_CONFIG as
+    endpoint_score_config to replay the V0 stop on the completed ridge.
+    This score is diagnostic only.
 
     Detector time bounds often cover only the most energetic part of a full
     FM sweep. A bounded candidate gets 1.5 ms of search margin per side, rising
@@ -403,6 +406,17 @@ def track_reassigned_ridge(
             max_weak_frames=4 if experimental_endpoints else 2,
             return_diagnostics=True,
         )
+    if diagnostics is not None and endpoint_score_config is not None:
+        from .endpoint_stop_score import extract_indicators, propose_right_stop
+        indicators = extract_indicators(
+            curve, times_s=t, freqs_hz=freqs, evidence=evidence, snr_db=snr,
+        )
+        score_diagnostic = propose_right_stop(
+            indicators, start_s=float(t[anchor_col]), **endpoint_score_config,
+        )
+        score_diagnostic["indicators"] = indicators
+        score_diagnostic["start_s"] = float(t[anchor_col])
+        diagnostics["endpoint_stop_score_v0"] = score_diagnostic
     _profile_completed = time.perf_counter() if diagnostics is not None else None
     tail_diag = None
     if trim_weak_tail:
@@ -490,6 +504,10 @@ def track_reassigned_ridge(
             diagnostics["experimental_endpoint_refinement"] = experimental_diag
             if curve is None:
                 diagnostics["stop_reason"] = experimental_diag["stop_reason"]
+    if diagnostics is not None and endpoint_score_config is not None:
+        diagnostics["endpoint_stop_score_v0"]["current_time_s"] = (
+            None if curve is None else float(curve[-1, 0])
+        )
     return curve
 
 

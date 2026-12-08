@@ -1,7 +1,18 @@
 # Score local de fin de chirp — fiche de cadrage V0
 
 Date : 8 décembre 2026.
-Statut : proposition cadrée ; implémentation et benchmarks non commencés.
+Statut : score expérimental implémenté et profil de la revue enregistré.
+
+Le profil `V0_REVIEW_CONFIG` dans `bat_analysis.endpoint_stop_score` reproduit
+les paramètres de la revue à 6 kHz par trame. Passer ce profil via
+`endpoint_score_config` et fournir un dictionnaire `diagnostics` à
+`track_reassigned_ridge`. Avec `experimental_endpoints=True`, le suivi utilise
+par défaut le plafond de 6 kHz. La revue utilise un SNR de 12 dB à gauche
+et une Evidence relative de 50 % à droite pour D04.
+
+L'entrée `endpoint_stop_score_v0` contient les indicateurs de la crête dense,
+les contributions, le score, la fin proposée et la fin D04. La proposition
+V0 sert à la revue. D04 détermine la trajectoire retournée.
 
 ## Objectif et périmètre validés
 
@@ -59,7 +70,7 @@ Séparer les sessions de réglage et de validation ; ne pas réajuster sur la va
 
 - [ ] SF-V0-01 — inventorier le suivi dense avant coupe, les indicateurs disponibles et les interfaces de diagnostic.
 - [ ] SF-V0-02 — extraire et versionner les indicateurs dans un cache rejouable.
-- [ ] SF-V0-03 — implémenter le score expérimental et la fin proposée, sans coupe effective.
+- [x] SF-V0-03 — implémenter le score expérimental et la fin proposée, sans coupe effective.
 - [ ] SF-V0-04 — intégrer courbes, repères et exports au diagnostic.
 - [ ] SF-V0-05 — implémenter la recherche de paramètres reproductible et reprenable.
 - [ ] SF-V0-06 — benchmark, analyse des troncatures et revue visuelle.
