@@ -71,7 +71,8 @@ def track_reassigned_ridge(
     limits each rightward decision to that many frames, counting the candidate
     frame (four by default). Pass None for global rightward optimization.
     The leftward anchor approach still uses the global optimization.
-    Experimental endpoints use normal edge completion on this branch.
+    Experimental endpoints use a default ridge step limit of 6 kHz per frame
+    and normal edge completion. Pass max_step_hz to override the step limit.
     Pass normal_edge_completion=False to compare against vertical completion.
 
     Detector time bounds often cover only the most energetic part of a full
@@ -211,9 +212,12 @@ def track_reassigned_ridge(
 
     df = sr / n_fft
     dt = hop / sr
-    # Default upper bound 45 kHz/ms; physical steep FM calls otherwise
-    # exceed the previous 7.5 kHz/frame cap.
-    upper_step = (110000000 if duration < 0.0012 else 45000000) * dt if max_step_hz is None else max_step_hz
+    if max_step_hz is not None:
+        upper_step = max_step_hz
+    elif experimental_endpoints:
+        upper_step = 6000.0
+    else:
+        upper_step = (110000000 if duration < 0.0012 else 45000000) * dt
     max_velocity = max(2, min(int(round(upper_step / df)), len(freqs) - 1))
     velocities = np.arange(max_velocity + 1)
     rows, columns = evidence.shape
