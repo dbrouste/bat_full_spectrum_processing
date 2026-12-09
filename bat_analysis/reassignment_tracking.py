@@ -6,6 +6,7 @@ previous greedy maximum follower. Detector seeds remain optional.
 from __future__ import annotations
 import numpy as np
 import time
+from scipy.interpolate import RegularGridInterpolator
 from scipy.ndimage import gaussian_filter
 from .reassignment import reassigned_spectrogram
 
@@ -504,6 +505,11 @@ def track_reassigned_ridge(
             diagnostics["experimental_endpoint_refinement"] = experimental_diag
             if curve is None:
                 diagnostics["stop_reason"] = experimental_diag["stop_reason"]
+    if diagnostics is not None and curve is not None:
+        sample_evidence = RegularGridInterpolator(
+            (freqs, t), evidence, bounds_error=False, fill_value=0.0,
+        )
+        diagnostics["ridge_evidence"] = sample_evidence(curve[:, [1, 0]]).tolist()
     if diagnostics is not None and endpoint_score_config is not None:
         diagnostics["endpoint_stop_score_v0"]["current_time_s"] = (
             None if curve is None else float(curve[-1, 0])

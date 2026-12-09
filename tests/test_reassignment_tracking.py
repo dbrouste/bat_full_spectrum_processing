@@ -33,13 +33,18 @@ def test_reassignment_tracks_downward_sweep():
     phase = 2 * np.pi * (100000 * t - .5 * (30000/.012) * (t-.004)**2)
     x = np.zeros(t.size)
     x[k] = .8 * np.sin(phase[k])
+    diagnostics = {}
     r = track_reassigned_ridge(x, sr, time_mid=.010, duration=.012,
-                               seed_freq_hz=85000, n_fft=512, hop=64)
+                               seed_freq_hz=85000, n_fft=512, hop=64,
+                               diagnostics=diagnostics)
     assert r is not None and len(r) >= 3
     assert r.shape[1] == 3
     assert np.all(np.diff(r[:,0]) > 0)
     assert 20000 <= r[:,1].min() and r[:,1].max() <= 150000
     assert np.all((r[:,2] >= 0) & (r[:,2] <= 1 + 1e-10))
+    evidence = np.asarray(diagnostics["ridge_evidence"])
+    assert evidence.shape == r[:, 0].shape
+    assert np.isfinite(evidence).all() and np.max(evidence) > 0
 
 
 def test_modelling_explicit_reassignment_mode():
