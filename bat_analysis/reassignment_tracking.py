@@ -402,6 +402,9 @@ def track_reassigned_ridge(
     overrides = []
     if ridge_preference_config is not None and right_lookahead_frames != 4:
         raise ValueError('ridge preference requires four-frame lookahead')
+    commit_frames = 1 if ridge_preference_config is None else ridge_preference_config.get('commit_frames', 1)
+    if commit_frames not in (1, 2, 4):
+        raise ValueError('commit_frames must be 1, 2 or 4')
 
     def follow_right_locally(prior_velocity):
         """Commit one transition at a time using a rolling score horizon."""
@@ -435,7 +438,19 @@ def track_reassigned_ridge(
                 interpolate, t[anchor_col], freqs[anchor_row],
                 prior_velocity if prior_velocity is not None else 0., dt, df)
         previous_velocity = prior_velocity
+        pending_velocities = []
         for i in range(reward.shape[1]):
+            if pending_velocities:
+                velocity = pending_velocities.pop(0)
+                previous_velocity = velocity
+                row = int(next_rows[row, velocity])
+                cumulative += reward[row, i] - cost[velocity]
+                cost = slope_cost[:, velocity]
+                path.append((anchor_col + i + 1, row))
+                if cumulative > best_score:
+                    best_length = len(path)
+                    best_score = cumulative
+                continue
             stop = min(i + right_lookahead_frames, reward.shape[1])
             future = np.zeros((rows, len(velocities)))
             future_by_frame = {} if compare_branches else None
@@ -503,6 +518,9 @@ def track_reassigned_ridge(
                             proposed = _prefer_descending(candidates, ridge_preference_config, seed_profile)
                             if proposed is not None and proposed != velocity:
                                 velocity = proposed
+                                chosen = next(c for c in candidates if c["velocity_bins"] == proposed)
+                                pending_velocities = [
+                                    point["velocity_bins"] for point in chosen["points"][1:commit_frames]]
                                 overrides.append((col, original_velocity, velocity))
                         if observe_branches:
                             branch_events.append(dict(

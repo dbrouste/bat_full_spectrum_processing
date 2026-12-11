@@ -15,22 +15,19 @@ import soundfile as sf
 from benchmark.ridge_branch_corpus import load_development, verified_path, digest
 from benchmark.reassignment_detector_seeds import _manual_annotations, match_candidates
 from benchmark.snr_metrics import ReferenceSNR, compare_trajectory
+from benchmark.ridge_divergence import divergence_profile
 from bat_analysis.detection import detect_candidates_snr_blobs
 from bat_analysis.reassignment_tracking import track_reassigned_candidate
 
-CONFIGS={
-    "A_baseline":None,
-    "B_E80":dict(e_min=.8),
-    "B_E90":dict(e_min=.9),
-    "C_E80_C80":dict(e_min=.8,c_min=.8),
-    "C_E80_C90":dict(e_min=.8,c_min=.9),
-    "C_E85_C95":dict(e_min=.85,c_min=.95),
-    "C_E90_C100":dict(e_min=.9,c_min=1.),
-    "D_E80_C80_W100":dict(e_min=.8,c_min=.8,w_max=1.),
-    "D_E85_C90_W110":dict(e_min=.85,c_min=.9,w_max=1.1),
-    "E_E80_C80_seed30":dict(e_min=.8,c_min=.8,seed_c_min=.3),
-    "E_E80_C80_seed60":dict(e_min=.8,c_min=.8,seed_c_min=.6),
-}
+CONFIGS={"A_baseline":None}
+for label, config in (
+    ("B_E80",dict(e_min=.8)),
+    ("C_E80_C90",dict(e_min=.8,c_min=.9)),
+    ("D_E80_C80_W100",dict(e_min=.8,c_min=.8,w_max=1.)),
+):
+    for n in (1,2,4):
+        CONFIGS[f"{label}_M{n}"]=dict(config,commit_frames=n)
+
 
 
 def measure(t,f,reference,curve,snr):
@@ -61,10 +58,13 @@ def collect(task):
     matches=match_candidates(candidates,manual,geometry_mode="square_normals_v1")
     snr=ReferenceSNR.from_audio(y,sr)
     out=[]
+    divergence=[]
     for ci,mi in matches:
         chirp,t,f,ref=manual[mi]
         base=track_reassigned_candidate(y,sr,candidates[ci])
         base_score=measure(t,f,ref,base,snr)
+        base_div=divergence_profile(t,f,base)
+        baseline_case=base_div is not None and base_div['onset'] is not None
         for name,config in CONFIGS.items():
             if config is None:
                 curve,score,overrides=base,base_score,0
@@ -76,10 +76,20 @@ def collect(task):
                 same=np.array_equal(curve,base)
                 score=base_score if same else measure(t,f,ref,curve,snr)
             changed=not np.array_equal(curve,base)
+            profile=divergence_profile(t,f,curve) if changed else base_div
+            onset=profile["onset"] if profile is not None else None
+            if baseline_case or onset is not None:
+                divergence.append(dict(chirp_id=chirp,candidate_index=ci,config=name,
+                    manual_points=np.column_stack((t,f)).tolist(),
+                    curve=curve[:,:2].tolist() if curve is not None else None,profile=profile))
             out.append(dict(wav_id=row["wav_id"],group=row["session_group"],
                 chirp_id=chirp,candidate_index=ci,config=name,changed=changed,
-                overrides=overrides,**score))
-    return dict(wav_id=row["wav_id"],manual=len(manual),matched=len(matches),rows=out)
+                overrides=overrides,baseline_divergence=baseline_case,
+                divergence=onset is not None,
+                divergence_time_ms=onset['time_ms'] if onset else None,
+                divergence_peak_khz_eq=onset['peak_error_khz_eq'] if onset else None,
+                **score))
+    return dict(wav_id=row["wav_id"],manual=len(manual),matched=len(matches),rows=out,divergence=divergence)
 
 
 def summarize(results):
@@ -121,7 +131,12 @@ def summarize(results):
             geom_degraded_100hz=int(np.sum(geom_delta > .1)),
             end_signed_ms=mean("end_signed_ms"),
             end_under_100us=sum(r["end_signed_ms"] < -.1 for r,b in paired),
-            end_over_100us=sum(r["end_signed_ms"] > .1 for r,b in paired))
+            end_over_100us=sum(r["end_signed_ms"] > .1 for r,b in paired),
+            divergence=sum(r["divergence"] for r in rr),
+            baseline_divergence=sum(r["baseline_divergence"] for r in rr),
+            divergence_resolved=sum(r["baseline_divergence"] and not r["divergence"] and r["tracked"] and r["coverage"]>=baseline[r["wav_id"],r["candidate_index"]]["coverage"]-.02 for r in rr),
+            divergence_new=sum(not r["baseline_divergence"] and r["divergence"] for r in rr),
+            divergence_lost_coverage=sum(r["baseline_divergence"] and not r["divergence"] and (not r["tracked"] or r["coverage"]<baseline[r["wav_id"],r["candidate_index"]]["coverage"]-.02) for r in rr))
     return rows,out
 
 
