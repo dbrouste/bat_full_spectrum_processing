@@ -47,6 +47,66 @@ def build_tuned_evidence(regular, reassigned, snr):
     return evidence
 
 
+def _normal_ridge_profile(interpolate, time_s, freq_hz, velocity, dt, df):
+    """Local Evidence peak, flank contrast and FWHM in kHz-equivalent.
+
+    Fixed metric: 0.5 ms = 5 kHz. Evidence is the tracker score, not power.
+    No extrapolation; missing flanks/crossings give None, not zero.
+    """
+    dt_ref, df_ref = 0.0005, 5000.0
+    slope = -velocity * df / dt * dt_ref / df_ref
+    normal = np.array([-slope, 1.0]) / np.hypot(slope, 1.0)
+    u = np.linspace(-1.0, 1.0, 81)
+    samples = interpolate(np.column_stack((
+        freq_hz + u * normal[1] * df_ref,
+        time_s + u * normal[0] * dt_ref,
+    )))
+    result = {"evidence": float(samples[40]), "peak_evidence": None,
+              "contrast": None, "width_khz_eq": None}
+    # Allow a small sub-bin displacement, not a jump to another ridge.
+    near = np.flatnonzero((abs(u) <= 0.125) & np.isfinite(samples))
+    if not len(near):
+        return result
+    peak = int(near[np.argmax(samples[near])])
+    result["peak_evidence"] = float(samples[peak])
+    left = samples[u <= -0.7]
+    right = samples[u >= 0.7]
+    if not (np.isfinite(left).all() and np.isfinite(right).all()):
+        return result
+    floor = float((np.median(left) + np.median(right)) / 2)
+    contrast = float(samples[peak] - floor)
+    if contrast <= 0:
+        return result
+    result["contrast"] = contrast
+    level = floor + contrast / 2
+    crossings = []
+    for direction in (-1, 1):
+        k = peak
+        while 0 <= k + direction < len(u):
+            j = k + direction
+            if not np.isfinite(samples[j]):
+                break
+            if samples[j] <= level < samples[k]:
+                crossings.append(float(u[k] + (u[j] - u[k]) *
+                    (level - samples[k]) / (samples[j] - samples[k])))
+                break
+            k = j
+    if len(crossings) == 2:
+        result["width_khz_eq"] = (crossings[1] - crossings[0]) * 5.0
+    return result
+
+
+def _branch_profile_summary(points):
+    """Median of available measurements, preserving missing counts."""
+    summary = {}
+    for key in ("evidence", "peak_evidence", "contrast", "width_khz_eq"):
+        values = [p[key] for p in points if p[key] is not None
+                  and np.isfinite(p[key])]
+        summary[key] = float(np.median(values)) if values else None
+        summary[key + "_n"] = len(values)
+    return summary
+
+
 def track_reassigned_ridge(
     y, sr, *, time_mid, duration, seed_freq_hz=None,
     n_fft=None, hop=None, search_margin_ms=None,
@@ -63,6 +123,7 @@ def track_reassigned_ridge(
     experimental_endpoints=False, experimental_left_snr_db=None,
     experimental_right_evidence_pct=None, right_lookahead_frames=4,
     normal_edge_completion=None, endpoint_score_config=None,
+    ridge_branch_diagnostics=False,
 ):
     """Return absolute-time ridge [time_s, freq_hz, normalized amplitude].
 
@@ -299,6 +360,9 @@ def track_reassigned_ridge(
                 break
         return path
 
+    branch_events = []
+    observe_branches = bool(ridge_branch_diagnostics and diagnostics is not None)
+
     def follow_right_locally(prior_velocity):
         """Commit one transition at a time using a rolling score horizon."""
         reward = 2.5 * evidence[:, anchor_col + 1:] - gap_penalty
@@ -324,16 +388,79 @@ def track_reassigned_ridge(
         cumulative = 0.0
         best_score = -np.inf
         best_length = 0
+        if observe_branches:
+            interpolate = RegularGridInterpolator(
+                (freqs, t), evidence, bounds_error=False, fill_value=np.nan)
+        previous_velocity = prior_velocity
         for i in range(reward.shape[1]):
             stop = min(i + right_lookahead_frames, reward.shape[1])
             future = np.zeros((rows, len(velocities)))
+            future_by_frame = {} if observe_branches else None
             for j in range(stop - 1, i, -1):
+                if observe_branches:
+                    future_by_frame[j] = future
                 options = reward[next_rows, j] + future[next_rows, velocities]
                 options[~valid] = -np.inf
                 future = np.max(options[:, :, None] - slope_cost, axis=1)
             options = reward[next_rows[row], i] + future[next_rows[row], velocities] - cost
             options[~valid[row]] = -np.inf
             velocity = int(np.argmax(options))
+            if observe_branches:
+                # Distinct vertical local maxima reachable on the next frame.
+                # Keep the actual chosen transition even if it is off-peak.
+                col = anchor_col + i + 1
+                v_valid = np.flatnonzero(valid[row])
+                peaks = []
+                for v in v_valid:
+                    r0 = int(next_rows[row, v])
+                    value = evidence[r0, col]
+                    if (value > 0 and
+                            (r0 == 0 or value >= evidence[r0 - 1, col]) and
+                            (r0 == rows - 1 or value >= evidence[r0 + 1, col]) and
+                            ((r0 > 0 and value > evidence[r0 - 1, col]) or
+                             (r0 < rows - 1 and value > evidence[r0 + 1, col]))):
+                        peaks.append(int(v))
+                # Compare distinct peaks, not adjacent samples of one peak.
+                peaks = sorted(peaks, key=lambda v: (-options[v], v))
+                distinct = []
+                for v in peaks:
+                    if all(abs(v - other) >= 2 for other in distinct):
+                        distinct.append(v)
+                if len(distinct) >= 2:
+                    predicted = float(previous_velocity if previous_velocity is not None else velocity)
+                    continuation = min(distinct, key=lambda v: (abs(v - predicted), -options[v]))
+                    descending = [v for v in distinct if v > continuation]
+                    if descending:
+                        alternatives = sorted(set([continuation, velocity] + descending))
+                        candidates = []
+                        for v0 in alternatives:
+                            points = []
+                            rr, vv = row, v0
+                            for j in range(i, stop):
+                                if j != i:
+                                    f = future_by_frame[j]
+                                    opts = reward[next_rows[rr], j] + f[next_rows[rr], velocities] - slope_cost[:, vv]
+                                    opts[~valid[rr]] = -np.inf
+                                    vv = int(np.argmax(opts))
+                                rr = int(next_rows[rr, vv])
+                                cc = anchor_col + j + 1
+                                point = _normal_ridge_profile(
+                                    interpolate, t[cc], freqs[rr], vv, dt, df)
+                                point.update(time_s=float(t[cc]), freq_hz=float(freqs[rr]),
+                                             velocity_bins=int(vv))
+                                points.append(point)
+                            candidates.append(dict(
+                                velocity_bins=int(v0), selected=bool(v0 == velocity),
+                                role=("continuation" if v0 == continuation else
+                                      "descending" if v0 > continuation else "other"),
+                                original_score=float(options[v0]), points=points,
+                                **_branch_profile_summary(points)))
+                        branch_events.append(dict(
+                            time_s=float(t[col]), origin_time_s=float(t[col-1]),
+                            origin_freq_hz=float(freqs[row]),
+                            predicted_velocity_bins=predicted,
+                            candidates=candidates))
+            previous_velocity = velocity
             row = int(next_rows[row, velocity])
             cumulative += reward[row, i] - cost[velocity]
             cost = slope_cost[:, velocity]
@@ -354,6 +481,14 @@ def track_reassigned_ridge(
         ))
     right = (follow(1, prior_velocity) if right_lookahead_frames is None
              else follow_right_locally(prior_velocity))
+    if observe_branches:
+        last_col = right[-1][0] if right else anchor_col
+        diagnostics["ridge_branch_diagnostics"] = {
+            "metric": "0.5ms=5kHz", "evidence_scale": "positive dB contrast / 32",
+            "lookahead_frames": right_lookahead_frames,
+            "events": [event for event in branch_events if event["time_s"] <= t[last_col]],
+            "mode": "rolling" if right_lookahead_frames is not None else "unsupported_global",
+        }
     path = sorted(set(left + [(anchor_col, anchor_row)] + right))
     _profile_dp_end = time.perf_counter() if diagnostics is not None else None
     if len(path) < (3 if duration < 0.0012 else 4):
