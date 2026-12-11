@@ -107,6 +107,42 @@ def _branch_profile_summary(points):
     return summary
 
 
+def _prefer_descending(candidates, config, seed):
+    """Experimental override: only replace the actual DP continuation.
+
+    The original DP reward/stop accounting is unchanged. Missing required
+    measurements abstain; never use manual labels here.
+    """
+    p = next(c for c in candidates if c["role"] == "continuation")
+    if not p["selected"]:
+        return None
+    d = max((c for c in candidates if c["role"] == "descending"),
+            key=lambda c: c["original_score"])
+    if len(d["points"]) != 4 or len(p["points"]) != 4:
+        return None
+    def ratio(a, b):
+        return a / b if a is not None and b is not None and b > 0 else None
+    e = ratio(d["evidence"], p["evidence"])
+    if e is None or not config["e_min"] <= e <= 1.25:
+        return None
+    if d["evidence"] < 0.13 or p["original_score"] - d["original_score"] > 5.0:
+        return None
+    if config.get("c_min") is not None:
+        c = ratio(d["contrast"], p["contrast"])
+        if c is None or c < config["c_min"] or min(d["contrast_n"], p["contrast_n"]) < 3:
+            return None
+    if config.get("w_max") is not None:
+        w = ratio(p["width_khz_eq"], d["width_khz_eq"])
+        if w is None or w > config["w_max"] or min(d["width_khz_eq_n"], p["width_khz_eq_n"]) < 3:
+            return None
+    if config.get("seed_c_min") is not None:
+        c = ratio(d["contrast"], seed["contrast"])
+        w = ratio(d["width_khz_eq"], seed["width_khz_eq"])
+        if c is None or w is None or c < config["seed_c_min"] or not .5 <= w <= 3.0:
+            return None
+    return d["velocity_bins"]
+
+
 def track_reassigned_ridge(
     y, sr, *, time_mid, duration, seed_freq_hz=None,
     n_fft=None, hop=None, search_margin_ms=None,
@@ -123,7 +159,7 @@ def track_reassigned_ridge(
     experimental_endpoints=False, experimental_left_snr_db=None,
     experimental_right_evidence_pct=None, right_lookahead_frames=4,
     normal_edge_completion=None, endpoint_score_config=None,
-    ridge_branch_diagnostics=False,
+    ridge_branch_diagnostics=False, ridge_preference_config=None,
 ):
     """Return absolute-time ridge [time_s, freq_hz, normalized amplitude].
 
@@ -362,6 +398,10 @@ def track_reassigned_ridge(
 
     branch_events = []
     observe_branches = bool(ridge_branch_diagnostics and diagnostics is not None)
+    compare_branches = observe_branches or ridge_preference_config is not None
+    overrides = []
+    if ridge_preference_config is not None and right_lookahead_frames != 4:
+        raise ValueError('ridge preference requires four-frame lookahead')
 
     def follow_right_locally(prior_velocity):
         """Commit one transition at a time using a rolling score horizon."""
@@ -388,16 +428,19 @@ def track_reassigned_ridge(
         cumulative = 0.0
         best_score = -np.inf
         best_length = 0
-        if observe_branches:
+        if compare_branches:
             interpolate = RegularGridInterpolator(
                 (freqs, t), evidence, bounds_error=False, fill_value=np.nan)
+            seed_profile = _normal_ridge_profile(
+                interpolate, t[anchor_col], freqs[anchor_row],
+                prior_velocity if prior_velocity is not None else 0., dt, df)
         previous_velocity = prior_velocity
         for i in range(reward.shape[1]):
             stop = min(i + right_lookahead_frames, reward.shape[1])
             future = np.zeros((rows, len(velocities)))
-            future_by_frame = {} if observe_branches else None
+            future_by_frame = {} if compare_branches else None
             for j in range(stop - 1, i, -1):
-                if observe_branches:
+                if compare_branches:
                     future_by_frame[j] = future
                 options = reward[next_rows, j] + future[next_rows, velocities]
                 options[~valid] = -np.inf
@@ -405,7 +448,7 @@ def track_reassigned_ridge(
             options = reward[next_rows[row], i] + future[next_rows[row], velocities] - cost
             options[~valid[row]] = -np.inf
             velocity = int(np.argmax(options))
-            if observe_branches:
+            if compare_branches:
                 # Distinct vertical local maxima reachable on the next frame.
                 # Keep the actual chosen transition even if it is off-peak.
                 col = anchor_col + i + 1
@@ -455,11 +498,20 @@ def track_reassigned_ridge(
                                       "descending" if v0 > continuation else "other"),
                                 original_score=float(options[v0]), points=points,
                                 **_branch_profile_summary(points)))
-                        branch_events.append(dict(
-                            time_s=float(t[col]), origin_time_s=float(t[col-1]),
-                            origin_freq_hz=float(freqs[row]),
-                            predicted_velocity_bins=predicted,
-                            candidates=candidates))
+                        original_velocity = velocity
+                        if ridge_preference_config is not None:
+                            proposed = _prefer_descending(candidates, ridge_preference_config, seed_profile)
+                            if proposed is not None and proposed != velocity:
+                                velocity = proposed
+                                overrides.append((col, original_velocity, velocity))
+                        if observe_branches:
+                            branch_events.append(dict(
+                                time_s=float(t[col]), origin_time_s=float(t[col-1]),
+                                origin_freq_hz=float(freqs[row]),
+                                predicted_velocity_bins=predicted,
+                                chosen_velocity_bins=velocity,
+                                seed_profile=seed_profile,
+                                candidates=candidates))
             previous_velocity = velocity
             row = int(next_rows[row, velocity])
             cumulative += reward[row, i] - cost[velocity]
@@ -481,8 +533,12 @@ def track_reassigned_ridge(
         ))
     right = (follow(1, prior_velocity) if right_lookahead_frames is None
              else follow_right_locally(prior_velocity))
+    last_col = right[-1][0] if right else anchor_col
+    if diagnostics is not None and ridge_preference_config is not None:
+        diagnostics["ridge_preference_overrides"] = [
+            dict(time_s=float(t[col]), original_velocity=int(v0), chosen_velocity=int(v1))
+            for col,v0,v1 in overrides if col <= last_col]
     if observe_branches:
-        last_col = right[-1][0] if right else anchor_col
         diagnostics["ridge_branch_diagnostics"] = {
             "metric": "0.5ms=5kHz", "evidence_scale": "positive dB contrast / 32",
             "lookahead_frames": right_lookahead_frames,
