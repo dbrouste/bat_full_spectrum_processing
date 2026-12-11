@@ -78,7 +78,7 @@ def collect(task):
             changed=not np.array_equal(curve,base)
             profile=divergence_profile(t,f,curve) if changed else base_div
             onset=profile["onset"] if profile is not None else None
-            if baseline_case or onset is not None:
+            if config is None or changed or baseline_case or onset is not None:
                 divergence.append(dict(chirp_id=chirp,candidate_index=ci,config=name,
                     manual_points=np.column_stack((t,f)).tolist(),
                     curve=curve[:,:2].tolist() if curve is not None else None,profile=profile))

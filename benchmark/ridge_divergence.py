@@ -1,11 +1,12 @@
-﻿"""Reference-only divergence: descending manual tail versus horizontal auto."""
+"""Reference-only divergence: descending manual tail versus horizontal auto."""
 from __future__ import annotations
 import numpy as np
 from chirp_geometry import compare_normal_curves
 
 
 def divergence_profile(t, f, curve, *, samples=61, horizontal=2., descending=3.,
-                       near=1., growth=1., terminal=1.5):
+                       near=1., growth=1., terminal=1.5, relative_horizontal=.5,
+                       min_run=3):
     """Seconds/Hz in; signed normal distances in canonical kHz_eq.
 
     Manual and automatic slopes are measured at matched normal intersections
@@ -25,42 +26,45 @@ def divergence_profile(t, f, curve, *, samples=61, horizontal=2., descending=3.,
     ht=g["matched_times_ms"]
     hf=g["matched_freqs_khz"]
     rf=g["reference_freqs_khz"]
+    # Estimate the two slopes on their own local time axes. The normal
+    # intersections need not move at the same rate along both trajectories.
     ms=np.full(samples,np.nan)
     ps=np.full(samples,np.nan)
-    for i in range(2,samples-2):
-        sl=slice(i-2,i+3)
-        if np.isfinite(ht[sl]).all() and ht[i+2]-ht[i-2]>1e-8:
-            ms[i]=(rf[i+2]-rf[i-2])/(x[i+2]-x[i-2])
-            ps[i]=(hf[i+2]-hf[i-2])/(ht[i+2]-ht[i-2])
-    # A persistent mismatch in the final third. Require a horizontal auto
-    # and descending reference on at least three consecutive normal samples.
-    mismatch=(ms<=-descending)&(abs(ps)<=horizontal)&(err>near)
+    half=max(.05,min(.15,(mt[-1]-mt[0])/30))
+    for i in range(samples):
+        lo,hi=max(mt[0],x[i]-half),min(mt[-1],x[i]+half)
+        if hi>lo:
+            ms[i]=(np.interp(hi,mt,mf)-np.interp(lo,mt,mf))/(hi-lo)
+        if np.isfinite(ht[i]):
+            lo,hi=max(at[0],ht[i]-half),min(at[-1],ht[i]+half)
+            if hi>lo:
+                ps[i]=(np.interp(hi,at,af)-np.interp(lo,at,af))/(hi-lo)
+    # Find a sustained positive normal-error increase from a nearby
+    # previously aligned sample. Confirm with a descending manual slope
+    # and a substantially flatter auto slope; no extrapolation.
+    flat=(ms<=-descending)&(abs(ps)<=horizontal)&(abs(ps)<=relative_horizontal*abs(ms))
     onset=None
-    for k in range(2,samples-4):
-        if not mismatch[k:k+3].all():
+    for k in range(1,samples-min_run+1):
+        if not np.isfinite(err[k]) or err[k]<=near:
             continue
-        if not np.isfinite(err[k:k+3]).all():
+        if not np.isfinite(err[k-1]) or abs(err[k-1])>near:
             continue
-        if not np.any(np.isfinite(err[:k]) & (abs(err[:k])<=near)):
+        j=k
+        while j+1<samples and np.isfinite(err[j+1]) and err[j+1]>near:
+            j+=1
+        if j-k+1<min_run or j<int(2*(samples-1)/3):
             continue
-        tail=np.flatnonzero(mismatch[k:] & np.isfinite(err[k:]))+k
-        # Require the error to rise and the mismatch to reach the final third.
-        if len(tail)<3 or tail[-1]<int(2*(samples-1)/3):
+        flat_run=flat[k:j+1]
+        if not any(flat_run[i:i+min_run].all() for i in range(len(flat_run)-min_run+1)):
             continue
-        j=tail[-1]
-        if err[j]<terminal or err[j]-np.nanmin(err[max(0,k-5):k+1])<growth:
+        if err[j]<terminal or err[j]-err[k-1]<growth:
             continue
-        # Backtrack to last agreement before persistent mismatch, without
-        # crossing an uncovered sample; report uncertainty interval.
-        a=k
-        while a>0 and np.isfinite(err[a-1]) and err[a-1]>near:
-            a-=1
-        onset=dict(index=int(a),time_ms=float(x[a]),
-                   last_agreement_ms=float(x[a-1]) if a and np.isfinite(err[a-1]) and abs(err[a-1])<=near else None,
-                   confirmed_ms=float(x[k]),last_mismatch_ms=float(x[j]),
-                   peak_error_khz_eq=float(np.max(err[tail])),
-                   onset_auto_time_ms=float(ht[a]) if np.isfinite(ht[a]) else None,
-                   duration_ms=float(x[j]-x[a]))
+        confirmed=next(i for i in range(k,j-min_run+2) if flat[i:i+min_run].all())
+        onset=dict(index=k,time_ms=float(x[k]),last_agreement_ms=float(x[k-1]),
+                   confirmed_ms=float(x[confirmed]),last_mismatch_ms=float(x[j]),
+                   peak_error_khz_eq=float(np.max(err[k:j+1])),
+                   onset_auto_time_ms=float(ht[k]) if np.isfinite(ht[k]) else None,
+                   duration_ms=float(x[j]-x[k]))
         break
     def clean(v):return [float(z) if np.isfinite(z) else None for z in v]
     return dict(times_ms=clean(x),signed_normal_khz_eq=clean(err),
