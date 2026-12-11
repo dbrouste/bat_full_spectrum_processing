@@ -1,4 +1,4 @@
-﻿import numpy as np
+import numpy as np
 from scipy.interpolate import RegularGridInterpolator
 from bat_analysis import reassignment_tracking as tracking
 
@@ -33,7 +33,6 @@ def test_branch_observation_preserves_tracking(monkeypatch):
                     reassigned_power=np.ones_like(image),snr_db=np.full_like(image,40),
                     valid_fraction=1.)
     monkeypatch.setattr(tracking,"reassigned_spectrogram",spec)
-    monkeypatch.setattr(tracking,"build_tuned_evidence",lambda *a:image[:, :len(a[0][0])])
     # use start=0, all frames in window
     kw=dict(time_mid=t[25],duration=.008,seed_freq_hz=f[anchor],n_fft=fft,hop=hop,
             max_step_hz=6000,complete_ends=False,trim_weak_tail=False,
