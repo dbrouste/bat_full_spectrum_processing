@@ -1,4 +1,4 @@
-﻿"""R05 full trajectory screening, frozen development positive WAVs only."""
+"""R05 full trajectory screening, frozen development positive WAVs only."""
 from __future__ import annotations
 import argparse
 import csv
@@ -96,6 +96,14 @@ def summarize(results):
             v=[r[k] for r in rr if r[k] is not None]
             return float(np.mean(v)) if v else None
         group_means={g:float(np.mean(v)) for g,v in groups.items()}
+        paired=[(r,baseline[r["wav_id"],r["candidate_index"]]) for r in rr
+                if r["tracked"] and baseline[r["wav_id"],r["candidate_index"]]["tracked"]]
+        end_delta=np.array([r["end_ms"]-b["end_ms"] for r,b in paired])
+        end_groups=defaultdict(list)
+        for (r,b),d in zip(paired,end_delta):
+            end_groups[r["group"]].append(float(d))
+        geom_delta=np.array([r["geom_error"]-b["geom_error"] for r,b in paired
+            if r["geom_error"] is not None and b["geom_error"] is not None])
         out[name]=dict(n=len(rr),tracked=sum(r["tracked"] for r in rr),
             changed=sum(r["changed"] for r in rr),overrides=sum(r["overrides"] for r in rr),
             within=mean("within"),coverage=mean("coverage"),normal_error=mean("normal_error"),
@@ -104,7 +112,16 @@ def summarize(results):
             group_deltas=group_means,
             improved=int(np.sum(delta>1e-9)),degraded=int(np.sum(delta< -1e-9)),
             groups_improved=sum(v>1e-9 for v in group_means.values()),
-            groups_degraded=sum(v< -1e-9 for v in group_means.values()))
+            groups_degraded=sum(v< -1e-9 for v in group_means.values()),
+            end_improved_100us=int(np.sum(end_delta < -.1)),
+            end_degraded_100us=int(np.sum(end_delta > .1)),
+            end_delta_ms=float(np.mean(end_delta)) if len(end_delta) else None,
+            end_group_delta_ms=float(np.mean([np.mean(v) for v in end_groups.values()])) if end_groups else None,
+            geom_improved_100hz=int(np.sum(geom_delta < -.1)),
+            geom_degraded_100hz=int(np.sum(geom_delta > .1)),
+            end_signed_ms=mean("end_signed_ms"),
+            end_under_100us=sum(r["end_signed_ms"] < -.1 for r,b in paired),
+            end_over_100us=sum(r["end_signed_ms"] > .1 for r,b in paired))
     return rows,out
 
 
