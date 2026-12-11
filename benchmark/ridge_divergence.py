@@ -9,8 +9,8 @@ def divergence_profile(t, f, curve, *, samples=61, horizontal=2., descending=3.,
                        min_run=3):
     """Seconds/Hz in; signed normal distances in canonical kHz_eq.
 
-    Manual and automatic slopes are measured at matched normal intersections
-    over a five-sample rolling window. A divergence is a sustained positive
+    Manual and automatic slopes are measured around the reference and
+    matched normal intersection times on their own time axes. A divergence is a sustained positive
     separation in the descending manual tail, with a preceding agreement.
     Never extrapolate. Uncovered normals are reported separately.
     """
@@ -39,9 +39,26 @@ def divergence_profile(t, f, curve, *, samples=61, horizontal=2., descending=3.,
             lo,hi=max(at[0],ht[i]-half),min(at[-1],ht[i]+half)
             if hi>lo:
                 ps[i]=(np.interp(hi,at,af)-np.interp(lo,at,af))/(hi-lo)
+    onset=locate_onset(x,err,ht,ms,ps,horizontal=horizontal,descending=descending,
+                       near=near,growth=growth,terminal=terminal,
+                       relative_horizontal=relative_horizontal,min_run=min_run)
+    def clean(v):return [float(z) if np.isfinite(z) else None for z in v]
+    return dict(times_ms=clean(x),signed_normal_khz_eq=clean(err),
+                matched_times_ms=clean(ht),manual_slope_khz_ms=clean(ms),
+                auto_slope_khz_ms=clean(ps),onset=onset,
+                coverage=float(g["coverage_fraction"]),
+                end_normal_khz_eq=float(err[-1]) if np.isfinite(err[-1]) else None)
+
+
+def locate_onset(x,err,ht,ms,ps, *, horizontal=2., descending=3.,
+                 near=1., growth=1., terminal=1.5, relative_horizontal=.5,
+                 min_run=3):
+    """Threshold crossing with a nearby preceding agreement; not exact physical bifurcation."""
+    x,err,ht,ms,ps=(np.asarray(v,dtype=float) for v in (x,err,ht,ms,ps))
     # Find a sustained positive normal-error increase from a nearby
     # previously aligned sample. Confirm with a descending manual slope
     # and a substantially flatter auto slope; no extrapolation.
+    samples=len(x)
     flat=(ms<=-descending)&(abs(ps)<=horizontal)&(abs(ps)<=relative_horizontal*abs(ms))
     onset=None
     for k in range(1,samples-min_run+1):
@@ -66,9 +83,4 @@ def divergence_profile(t, f, curve, *, samples=61, horizontal=2., descending=3.,
                    onset_auto_time_ms=float(ht[k]) if np.isfinite(ht[k]) else None,
                    duration_ms=float(x[j]-x[k]))
         break
-    def clean(v):return [float(z) if np.isfinite(z) else None for z in v]
-    return dict(times_ms=clean(x),signed_normal_khz_eq=clean(err),
-                matched_times_ms=clean(ht),manual_slope_khz_ms=clean(ms),
-                auto_slope_khz_ms=clean(ps),onset=onset,
-                coverage=float(g["coverage_fraction"]),
-                end_normal_khz_eq=float(err[-1]) if np.isfinite(err[-1]) else None)
+    return onset
