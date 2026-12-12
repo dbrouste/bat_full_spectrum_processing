@@ -45,7 +45,7 @@ def measure(t,f,reference,curve,snr):
 
 
 def collect(task):
-    root,row=task
+    root,row,configs=task
     root=Path(root)
     wav=verified_path(root,row["snapshot_wav"],row["wav_sha256"])
     annotation=verified_path(root,row["snapshot_json"],row["json_sha256"])
@@ -65,7 +65,7 @@ def collect(task):
         base_score=measure(t,f,ref,base,snr)
         base_div=divergence_profile(t,f,base)
         baseline_case=base_div is not None and base_div['onset'] is not None
-        for name,config in CONFIGS.items():
+        for name,config in configs.items():
             if config is None:
                 curve,score,overrides=base,base_score,0
             else:
@@ -144,20 +144,22 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--manifest",type=Path,required=True)
     p.add_argument("--snapshot",type=Path,required=True)
+    p.add_argument("--configs",type=Path,help="JSON mapping of configuration names to options")
     p.add_argument("--output",type=Path,required=True)
     p.add_argument("--workers",type=int,default=6)
     a=p.parse_args()
     if digest(a.manifest)!="1c5140c90f2c86eedc2873eb1a1a72d92cd6d5904a1e2f485b315c0f82f3f183":
         raise ValueError("Unexpected frozen development manifest")
+    configs = json.loads(a.configs.read_text(encoding="utf-8")) if a.configs else CONFIGS
     pos=[r for r in load_development(a.manifest) if int(r["validated_manual"])>0]
     a.output.mkdir(parents=True,exist_ok=False)
-    (a.output/"protocol.json").write_text(json.dumps(dict(configs=CONFIGS,
+    (a.output/"protocol.json").write_text(json.dumps(dict(configs=configs,
         revision=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),
         manifest_sha256=digest(a.manifest),metric="square_normals_v1; within SNR tolerance; misses zero",
         n_wavs=len(pos)),indent=2),encoding="utf-8")
     results=[]
     with (a.output/"per_wav.jsonl").open("w",encoding="utf-8") as f, ProcessPoolExecutor(max_workers=a.workers) as pool:
-        for result in pool.map(collect,[(str(a.snapshot.resolve()),r) for r in pos]):
+        for result in pool.map(collect,[(str(a.snapshot.resolve()),r,configs) for r in pos]):
             results.append(result)
             f.write(json.dumps(result,allow_nan=False)+"\n");f.flush()
             print(f"{len(results)}/{len(pos)} matched={result['matched']}",flush=True)

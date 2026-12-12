@@ -20,3 +20,17 @@ def test_preference_is_conditional_and_abstains_on_missing():
     assert _prefer_descending([p,d],dict(e_min=.8),seed)==3
     p["selected"]=False
     assert _prefer_descending([p,d],dict(e_min=.8),seed) is None
+
+
+def test_sustained_descent_can_replace_off_peak_dp_choice():
+    selected = candidate("other", True, 1, .5, 2, 1)
+    descent = candidate("descending", False, .9, .49, 2, 3)
+    selected["points"] = [{"velocity_bins": 1}] * 4
+    descent["points"] = [{"velocity_bins": v} for v in (3, 1, 1, 1)]
+    options = dict(e_min=.8, min_descent_gain_bins=.5)
+    assert _prefer_descending([selected, descent], dict(e_min=.8), {}) is None
+    assert _prefer_descending([selected, descent], options, {}) == 3
+    descent["points"][-1]["velocity_bins"] = 0
+    assert _prefer_descending([selected, descent], options, {}) is None
+    descent["points"] = descent["points"][:3]
+    assert _prefer_descending([selected, descent], options, {}) is None

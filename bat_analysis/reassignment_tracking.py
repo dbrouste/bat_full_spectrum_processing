@@ -108,18 +108,29 @@ def _branch_profile_summary(points):
 
 
 def _prefer_descending(candidates, config, seed):
-    """Experimental override: only replace the actual DP continuation.
+    """Experimental override of the DP selection.
 
     The original DP reward/stop accounting is unchanged. Missing required
     measurements abstain; never use manual labels here.
     """
-    p = next(c for c in candidates if c["role"] == "continuation")
-    if not p["selected"]:
+    p = next((c for c in candidates if c["selected"]), None)
+    min_gain = config.get("min_descent_gain_bins")
+    if p is None or (min_gain is None and p["role"] != "continuation"):
         return None
-    d = max((c for c in candidates if c["role"] == "descending"),
-            key=lambda c: c["original_score"])
-    if len(d["points"]) != 4 or len(p["points"]) != 4:
+    if len(p["points"]) != 4:
         return None
+    alternatives = [c for c in candidates if c["role"] == "descending"
+                    and c["velocity_bins"] > p["velocity_bins"] and len(c["points"]) == 4]
+    if min_gain is not None:
+        selected_slope = np.mean([point["velocity_bins"] for point in p["points"]])
+        alternatives = [
+            c for c in alternatives
+            if np.mean([point["velocity_bins"] for point in c["points"]])
+            >= selected_slope + min_gain
+        ]
+    if not alternatives:
+        return None
+    d = max(alternatives, key=lambda c: c["original_score"])
     def ratio(a, b):
         return a / b if a is not None and b is not None and b > 0 else None
     e = ratio(d["evidence"], p["evidence"])
@@ -527,6 +538,7 @@ def track_reassigned_ridge(
                                 time_s=float(t[col]), origin_time_s=float(t[col-1]),
                                 origin_freq_hz=float(freqs[row]),
                                 predicted_velocity_bins=predicted,
+                                velocity_bin_khz_ms=float(df / dt / 1e6),
                                 chosen_velocity_bins=velocity,
                                 seed_profile=seed_profile,
                                 candidates=candidates))
@@ -564,6 +576,10 @@ def track_reassigned_ridge(
             "mode": "rolling" if right_lookahead_frames is not None else "unsupported_global",
         }
     path = sorted(set(left + [(anchor_col, anchor_row)] + right))
+    if observe_branches:
+        diagnostics["ridge_branch_diagnostics"]["dp_points_s_hz"] = [
+            [float(t[col]), float(freqs[row])] for col, row in path
+        ]
     _profile_dp_end = time.perf_counter() if diagnostics is not None else None
     if len(path) < (3 if duration < 0.0012 else 4):
         if diagnostics is not None:

@@ -33,6 +33,8 @@ def process_reassigned_fast(
     reassignment_peak_anchored_window=True,
     reassignment_cross_seed_velocity_penalty=0.6,
     reassignment_cross_seed_position_penalty=0.01,
+    ridge_preference_config=None,
+    ridge_branch_diagnostics=False,
 ):
     """Model a ridge with the same convention as modelling.process_full_spectrum.
 
@@ -60,6 +62,11 @@ def process_reassigned_fast(
         if chirp_start_s is not None and chirp_end_s is not None
         else None
     )
+    branch_options = {}
+    if ridge_preference_config is not None:
+        branch_options["ridge_preference_config"] = ridge_preference_config
+    if ridge_branch_diagnostics:
+        branch_options["ridge_branch_diagnostics"] = True
     curve = track_reassigned_ridge(
         y_use, sr,
         time_mid=chosen_seed_time, duration=duration,
@@ -76,6 +83,7 @@ def process_reassigned_fast(
         cross_seed_velocity_penalty=reassignment_cross_seed_velocity_penalty,
         cross_seed_position_penalty=reassignment_cross_seed_position_penalty,
         diagnostics=diagnostics,
+        **branch_options,
     )
     if curve is not None:
         curve[:, 0] -= chunk_start
