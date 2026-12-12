@@ -6,7 +6,7 @@ from chirp_geometry import compare_normal_curves
 
 def divergence_profile(t, f, curve, *, samples=61, horizontal=2., descending=3.,
                        near=1., growth=1., terminal=1.5, relative_horizontal=.5,
-                       min_run=3, method="legacy", max_step_ms=.02):
+                       min_run=3, method="legacy", max_step_ms=.02, backward_options=None):
     """Seconds/Hz in; signed normal distances in canonical kHz_eq.
 
     Manual and automatic slopes are measured around the reference and
@@ -46,7 +46,7 @@ def divergence_profile(t, f, curve, *, samples=61, horizontal=2., descending=3.,
             if hi>lo:
                 ps[i]=(np.interp(hi,at,af)-np.interp(lo,at,af))/(hi-lo)
     if method == "peak_backward":
-        onset=locate_onset_backward(x,err,ht,ms,ps)
+        onset=locate_onset_backward(x,err,ht,ms,ps, **(backward_options or {}))
     else:
         onset=locate_onset(x,err,ht,ms,ps,horizontal=horizontal,descending=descending,
                            near=near,growth=growth,terminal=terminal,
