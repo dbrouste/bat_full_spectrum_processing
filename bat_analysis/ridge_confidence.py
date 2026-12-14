@@ -72,7 +72,7 @@ def trim_weak_right_tail(
     min_snr_db=10.0, min_relative_db=-22.0,
     min_weak_points=4, min_keep_points=8, max_trim_fraction=0.45,
     late_gap_min_fraction=0.60,
-    return_diagnostics=False,
+    return_diagnostics=False, protected_until_s=None,
 ):
     """Remove a weak suffix or a late power collapse preceding a false rejoin.
 
@@ -154,6 +154,17 @@ def trim_weak_right_tail(
         keep = max(len(x) - weak_suffix, minimum_keep)
         if keep < len(x):
             diag["trim_reason"] = "weak_right_suffix"
+
+    # Rescue only the bounded DP-confirmed part of a weak suffix. The
+    # separate late-power-gap rule below remains able to cut it.
+    if protected_until_s is not None and keep < len(x):
+        limit = int(np.searchsorted(x[:, 0], protected_until_s + 1e-10, side="right"))
+        if limit > keep:
+            diag["protected_right_points"] = limit - keep
+            diag["protected_until_s"] = float(protected_until_s)
+            keep = limit
+            if keep == len(x):
+                diag["trim_reason"] = None
 
     # An apparently strong terminal ridge can hide a weak gap immediately
     # before it. The suffix-only rule misses this exact failure mode. Use

@@ -154,6 +154,38 @@ def _prefer_descending(candidates, config, seed):
     return d["velocity_bins"]
 
 
+def _protected_descent_end(path, overrides, times, evidence, snr, *,
+                           min_snr_db=10., max_frames=8, relative_evidence=.30,
+                           absolute_evidence=.13):
+    """Bounded evidence-supported suffix after an accepted descent override.
+
+    Only committed DP cells qualify; stop at a gap, low SNR, low evidence,
+    upward movement or a second consecutive plateau. Never extend a path.
+    """
+    by_col = dict(path)
+    result = None
+    for start, original, chosen in overrides:
+        if chosen <= original or start not in by_col:
+            continue
+        first = by_col[start]
+        threshold = max(absolute_evidence, relative_evidence * evidence[first, start])
+        previous = None
+        plateau = 0
+        for col in range(start, start + max_frames):
+            if col not in by_col:
+                break
+            row = by_col[col]
+            if (evidence[row, col] < threshold or snr[row, col] < min_snr_db
+                    or (previous is not None and row > previous)):
+                break
+            plateau = plateau + 1 if row == previous else 0
+            if plateau >= 2:
+                break
+            result = float(times[col])
+            previous = row
+    return result
+
+
 def track_reassigned_ridge(
     y, sr, *, time_mid, duration, seed_freq_hz=None,
     n_fft=None, hop=None, search_margin_ms=None,
@@ -495,9 +527,16 @@ def track_reassigned_ridge(
                 for v in peaks:
                     if all(abs(v - other) >= 2 for other in distinct):
                         distinct.append(v)
+                include_selected = bool(ridge_preference_config and
+                                        ridge_preference_config.get("include_selected_peak"))
+                if include_selected:
+                    # Compare the actual DP choice, even when off-peak. A single
+                    # reachable lower maximum suffices. Keep distinct peaks.
+                    distinct = [velocity] + [v for v in distinct if v >= velocity + 2]
                 if len(distinct) >= 2:
                     predicted = float(previous_velocity if previous_velocity is not None else velocity)
-                    continuation = min(distinct, key=lambda v: (abs(v - predicted), -options[v]))
+                    continuation = (velocity if include_selected else
+                                    min(distinct, key=lambda v: (abs(v - predicted), -options[v])))
                     descending = [v for v in distinct if v > continuation]
                     if descending:
                         alternatives = sorted(set([continuation, velocity] + descending))
@@ -650,8 +689,14 @@ def track_reassigned_ridge(
         # plus any completion), before the frequency-only tail correction.
         # Original STFT power and SNR are compared at each ridge location.
         from .ridge_confidence import trim_weak_right_tail
+        protected_until = None
+        if ridge_preference_config and ridge_preference_config.get("protect_descending_tail"):
+            protected_until = _protected_descent_end(
+                right, overrides, t, evidence, snr,
+                min_snr_db=tail_min_snr_db)
         curve, tail_diag = trim_weak_right_tail(
             curve, times_s=t, freqs_hz=freqs,
+            protected_until_s=protected_until,
             stft_power=regular, snr_db=snr,
             min_snr_db=tail_min_snr_db,
             min_relative_db=tail_min_relative_db,

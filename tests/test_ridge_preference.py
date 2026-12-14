@@ -34,3 +34,14 @@ def test_sustained_descent_can_replace_off_peak_dp_choice():
     assert _prefer_descending([selected, descent], options, {}) is None
     descent["points"] = descent["points"][:3]
     assert _prefer_descending([selected, descent], options, {}) is None
+
+def test_protection_is_bounded_and_stops_at_plateau_or_weak_evidence():
+    import numpy as np
+    from bat_analysis.reassignment_tracking import _protected_descent_end
+    t=np.arange(10)*.000073
+    path=list(enumerate([9,8,7,6,5,5,5,4,3,2]))
+    e=np.ones((10,10)); snr=np.full_like(e,20.)
+    assert _protected_descent_end(path,[(1,0,1)],t,e,snr)==t[5]
+    e[6,3]=.1
+    assert _protected_descent_end(path,[(1,0,1)],t,e,snr)==t[2]
+    assert _protected_descent_end(path,[],t,e,snr) is None

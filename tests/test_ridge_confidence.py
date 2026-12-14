@@ -165,3 +165,15 @@ def test_preserves_normal_jitter_and_unestablished_rebounds(change):
     np.testing.assert_array_equal(result, curve)
     assert diagnostics["trimmed_right_points"] == 0
     assert diagnostics["trim_reason"] is None
+
+def test_bounded_protected_suffix_does_not_restore_late_gap():
+    curve,t,f,power,snr=sample_track(weak_tail=12)
+    args=dict(times_s=t,freqs_hz=f,stft_power=power,snr_db=snr,return_diagnostics=True)
+    result,d=trim_weak_right_tail(curve,**args,protected_until_s=curve[-5,0])
+    np.testing.assert_array_equal(result,curve[:-4])
+    assert d["protected_right_points"]==8
+    curve,t,f,power,snr=sample_track(all_strong=True)
+    weaken_points(curve,t,f,power,snr,35,41)
+    result,d=trim_weak_right_tail(curve,times_s=t,freqs_hz=f,stft_power=power,snr_db=snr,
+                                  protected_until_s=curve[-1,0],return_diagnostics=True)
+    np.testing.assert_array_equal(result,curve[:35])
