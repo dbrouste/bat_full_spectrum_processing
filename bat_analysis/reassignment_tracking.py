@@ -331,6 +331,10 @@ def track_reassigned_ridge(
         one NumPy operation per frame. This preserves the old transition
         scores and tie-breaking, without the Python loop over velocities.
         """
+        # Keep the existing rightward limit; steep FM onsets need more room.
+        left_step = 6000.0 if max_step_hz is None else max_step_hz
+        left_max_velocity = max(2, min(int(round(left_step / df)), rows - 1))
+        velocities = np.arange(left_max_velocity + 1 if direction == -1 else max_velocity + 1)
         score = np.full((rows, len(velocities)), -1e9)
         if prior_velocity is None:
             score[anchor_row, :] = 0.0
