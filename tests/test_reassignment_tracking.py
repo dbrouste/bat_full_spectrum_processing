@@ -258,3 +258,30 @@ def test_left_secant_uses_four_steps_per_predecessor():
     delta = _left_displacements(velocities, prev, history)
     np.testing.assert_array_equal(delta[10, 3], [5, 9, 7, 8])
     assert _left_displacements(velocities, prev, [])[0, 3, 0] == 3
+
+
+def test_normal_peak_moves_both_coordinates_and_resamples_power():
+    from bat_analysis.reassignment_tracking import _position_left_peaks
+    dt, df = 0.0000625, 625.
+    evidence = np.zeros((6, 6))
+    evidence[4, 3] = 1
+    power = np.arange(36.).reshape(6, 6)
+    curve = np.array([[2*dt, 3*df, 0.], [3*dt, 2*df, 1.]])
+    _position_left_peaks(curve, np.array([3, 2]), np.array([2, 3]), 1,
+                         evidence, power, np.arange(6)*dt, np.arange(6)*df, dt, df)
+    u = 1 / np.sqrt(2)
+    np.testing.assert_allclose(curve[0], [(2+u)*dt, (3+u)*df, np.sqrt((20+7*u)/35)])
+    np.testing.assert_array_equal(curve[1], [3*dt, 2*df, 1.])
+
+
+def test_crossing_normal_peaks_keep_times_ordered():
+    from bat_analysis.reassignment_tracking import _position_left_peaks
+    dt, df = 0.0000625, 625.
+    evidence = np.zeros((8, 8))
+    evidence[6, 3] = evidence[3, 2] = 1
+    rows, cols = np.array([5, 4, 3]), np.array([2, 3, 4])
+    curve = np.column_stack((cols*dt, rows*df, np.ones(3)))
+    _position_left_peaks(curve, rows, cols, 2, evidence, evidence,
+                         np.arange(8)*dt, np.arange(8)*df, dt, df)
+    assert curve[1, 0] < 3*dt
+    assert np.all(np.diff(curve[:, 0]) > 0)

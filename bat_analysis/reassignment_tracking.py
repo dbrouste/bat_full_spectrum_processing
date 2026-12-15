@@ -213,20 +213,54 @@ def _protected_descent_end(path, overrides, times, evidence, snr, *,
     return result
 
 
+def _normal_samples(rows, cols, velocities, dt, df):
+    """Same five grid locations for DP scoring and final peak localization."""
+    slope = np.asarray(velocities) * df / dt * 0.0005 / 5000
+    dr = 625 / df / np.hypot(1, slope)
+    dc = 0.0000625 / dt * slope / np.hypot(1, slope)
+    # Prefer the centre, then the closest samples, in case of ties.
+    for u in (0., -0.5, 0.5, -1., 1.):
+        yield np.broadcast_arrays(rows + u * dr, cols + u * dc)
+
+
 def _left_normal_peaks(evidence, velocities, dt, df, col):
     """Five bilinear samples per normal, within +/-0.625 kHz_eq."""
     from scipy.ndimage import map_coordinates
 
-    slope = np.asarray(velocities) * df / dt * 0.0005 / 5000
-    dr = 625 / df / np.hypot(1, slope)
-    dc = 0.0000625 / dt * slope / np.hypot(1, slope)
     rows = np.arange(len(evidence))[:, None]
-    peaks = np.broadcast_to(evidence[:, col, None], (len(rows), len(slope))).copy()
-    for u in (-1, -0.5, 0.5, 1):
-        coords = np.broadcast_arrays(rows + u * dr, col + u * dc)
+    peaks = np.broadcast_to(evidence[:, col, None], (len(rows), len(velocities))).copy()
+    samples = _normal_samples(rows, col, velocities, dt, df)
+    next(samples)  # centre already in peaks
+    for coords in samples:
         sample = map_coordinates(evidence, coords, order=1, mode="constant", cval=0.)
         np.maximum(peaks, sample, out=peaks)
     return peaks
+
+
+def _position_left_peaks(curve, rows, cols, anchor, evidence, power, times, freqs, dt, df):
+    """Replay the selected path from the fixed anchor toward earlier times."""
+    from scipy.ndimage import map_coordinates
+
+    if not anchor:
+        return
+    indices = np.arange(anchor)
+    previous = np.minimum(indices + 4, anchor)
+    speeds = (rows[indices] - rows[previous]) / (cols[previous] - cols[indices])
+    grid = np.stack(list(_normal_samples(rows[:anchor], cols[:anchor], speeds, dt, df)), axis=1)
+    values = map_coordinates(evidence, grid, order=1, mode="constant", cval=-np.inf)
+    # Adjacent normals may cross. Keep only peaks preceding the last accepted
+    # point. The unshifted path is always available when advancing by one hop
+    # unless the previous peak shifted back by a full hop or more.
+    limit = float(cols[anchor])
+    chosen = np.empty(anchor, dtype=int)
+    for i in reversed(range(anchor)):
+        valid = (grid[1, :, i] < limit) & (grid[1, :, i] > cols[i] - 1)
+        chosen[i] = np.argmax(np.where(valid, values[:, i], -np.inf))
+        limit = grid[1, chosen[i], i]
+    coords = grid[:, chosen, indices]
+    curve[:anchor, 0] = np.interp(coords[1], np.arange(len(times)), times)
+    curve[:anchor, 1] = np.interp(coords[0], np.arange(len(freqs)), freqs)
+    curve[:anchor, 2] = np.sqrt(map_coordinates(power, coords, order=1) / max(power.max(), 1e-30))
 
 
 def _left_displacements(velocities, safe_prev, history):
@@ -267,7 +301,7 @@ def track_reassigned_ridge(
     leftward state by its local normal maximum (experimental; increased
     mean calibration error with the original single-step estimate). The
     tangent joins the candidate to its fourth predecessor, or the anchor
-    for the first three steps. Output points remain on the time grid.
+    for the first three steps. Left points move to the strongest time-ordered normal sample.
     The default four-frame tracker enables reachable descending-ridge preference
     and bounded tail protection. Pass ridge_preference_config=None to reproduce
     the legacy baseline. Explicit non-four-frame lookahead retains its legacy
@@ -730,6 +764,8 @@ def track_reassigned_ridge(
     ridge_frequencies = freqs[row_idx].astype(float).copy()
     if subbin_refine:
         for j, (ri, ci) in enumerate(zip(row_idx, col_idx)):
+            if left_normal_search and ci < anchor_col:
+                continue
             neighbors = np.arange(max(0, ri - 3), min(rows, ri + 4))
             weights = np.maximum(0.0, reassigned[neighbors, ci]) * np.exp(
                 -0.5 * ((neighbors - ri) / 2.25) ** 2
@@ -740,6 +776,9 @@ def track_reassigned_ridge(
                 )
     amplitude = np.sqrt(regular[row_idx, col_idx] / max(regular.max(), 1e-30))
     curve = np.column_stack([t[col_idx], ridge_frequencies, amplitude])
+    if left_normal_search:
+        _position_left_peaks(curve, row_idx, col_idx, np.searchsorted(col_idx, anchor_col),
+                             evidence, regular, t, freqs, dt, df)
     _profile_path = time.perf_counter() if diagnostics is not None else None
     completion_diag = None
     if normal_edge_completion is None:
