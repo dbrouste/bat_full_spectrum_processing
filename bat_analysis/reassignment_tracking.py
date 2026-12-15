@@ -289,6 +289,7 @@ def track_reassigned_ridge(
     experimental_right_evidence_pct=None, right_lookahead_frames=4,
     normal_edge_completion=None, endpoint_score_config=None, left_normal_search=False,
     ridge_branch_diagnostics=False, ridge_preference_config="default",
+    check_gap_alignment=True,
 ):
     """Return absolute-time ridge [time_s, freq_hz, normalized amplitude].
 
@@ -314,6 +315,9 @@ def track_reassigned_ridge(
     With diagnostics, pass endpoint_stop_score.V0_REVIEW_CONFIG as
     endpoint_score_config to replay the V0 stop on the completed ridge.
     This score is diagnostic only.
+
+    Set check_gap_alignment=False to keep the original DP bridges across
+    low-Evidence intervals between offset FM fragments.
 
     Detector time bounds often cover only the most energetic part of a full
     FM sweep. A bounded candidate gets 1.5 ms of search margin per side, rising
@@ -470,7 +474,7 @@ def track_reassigned_ridge(
     velocities = np.arange(max_velocity + 1)
     rows, columns = evidence.shape
 
-    def follow(direction, prior_velocity=None):
+    def follow(direction, prior_velocity=None, min_col=0):
         """Exact vectorized DP over frequency-bin and slope-bin states.
 
         Precompute the admissible predecessor frequencies for every
@@ -512,7 +516,7 @@ def track_reassigned_ridge(
 
         for depth in range(1, columns):
             col = anchor_col + direction * depth
-            if col < 0 or col >= columns:
+            if col < min_col or col >= columns:
                 break
 
             transitions = score[safe_prev, :] - transition_cost[None, :, :]
@@ -761,6 +765,82 @@ def track_reassigned_ridge(
         ))
     right = (follow(1, prior_velocity) if right_lookahead_frames is None
              else follow_right_locally(prior_velocity))
+    path = sorted(set(left + [(anchor_col, anchor_row)] + right))
+    minimum_duration = (min(0.00025, 0.3 * duration) if duration < 0.0012 else 0.0005)
+
+    _profile_dp_end = time.perf_counter() if diagnostics is not None else None
+    minimum_points = 3 if duration < 0.0012 else 4
+    if len(path) < minimum_points:
+        if diagnostics is not None:
+            diagnostics.update({"model_success": False, "stop_reason": "too_few_points"})
+        return None
+    if t[path[-1][0]] - t[path[0][0]] < minimum_duration:
+        if diagnostics is not None:
+            diagnostics.update({"model_success": False, "stop_reason": "too_short"})
+        return None
+
+    def sample(track):
+        sample_cols, sample_rows = np.asarray(track).T
+        # The reassigned image is already concentrated around the ridge.
+        # Refine the FFT-cell centre with its original (unsmoothed) power in a
+        # bounded +/-3-bin neighborhood. A Gaussian proximity kernel stops a
+        # distant harmonic pulling the centroid away from the selected path.
+        ridge_frequencies = freqs[sample_rows].astype(float).copy()
+        if subbin_refine:
+            for j, (ri, ci) in enumerate(zip(sample_rows, sample_cols)):
+                if left_normal_search and ci < anchor_col:
+                    continue
+                neighbors = np.arange(max(0, ri - 3), min(rows, ri + 4))
+                weights = np.maximum(0.0, reassigned[neighbors, ci]) * np.exp(
+                    -0.5 * ((neighbors - ri) / 2.25) ** 2
+                )
+                if np.sum(weights) > 1e-30:
+                    ridge_frequencies[j] = float(
+                        np.dot(freqs[neighbors], weights) / np.sum(weights)
+                    )
+        amplitude = np.sqrt(regular[sample_rows, sample_cols] / max(regular.max(), 1e-30))
+        curve = np.column_stack([t[sample_cols], ridge_frequencies, amplitude])
+        if left_normal_search:
+            _position_left_peaks(
+                curve, sample_rows, sample_cols, np.searchsorted(sample_cols, anchor_col),
+                evidence, regular, t, freqs, dt, df,
+            )
+        return curve
+
+    curve = sample(path)
+    cuts = []
+    lower, upper = -np.inf, np.inf
+    if check_gap_alignment and len(curve) >= 13:
+        from .gap_alignment import trim_misaligned_bridges
+        support = RegularGridInterpolator(
+            (freqs, t), evidence, bounds_error=False, fill_value=0.0,
+        )(curve[:, [1, 0]])
+        retained, cuts = trim_misaligned_bridges(
+            curve, support, t[anchor_col], minimum_duration,
+        )
+        if cuts:
+            original_path = path
+            original_curve = curve
+            if retained[-1, 0] < curve[-1, 0]:
+                upper = retained[-1, 0]
+                right = [(c, r) for c, r in right if t[c] <= upper]
+            if retained[0, 0] > curve[0, 0]:
+                # The global backward DP may have bent away from a real
+                # onset to reach the other fragment. Refit only that side.
+                lower = max(sum(c["gap_s"]) / 2 for c in cuts
+                            if c["gap_s"][1] <= t[anchor_col])
+                left = follow(-1, min_col=np.searchsorted(t, lower))
+            path = sorted(left + [(anchor_col, anchor_row)] + right)
+            curve = sample(path)
+            if (len(path) < minimum_points or curve[0, 0] < lower
+                    or curve[-1, 0] - curve[0, 0] < minimum_duration):
+                # A new optimum may be shorter. Keep the supported portion
+                # of the original path rather than losing the detection.
+                curve = retained
+                path = [point for point, row in zip(original_path, original_curve)
+                        if retained[0, 0] <= row[0] <= retained[-1, 0]]
+    if diagnostics is not None:
+        diagnostics["gap_alignment"] = cuts
     last_col = right[-1][0] if right else anchor_col
     if diagnostics is not None and ridge_preference_config is not None:
         diagnostics["ridge_preference_overrides"] = [
@@ -773,45 +853,9 @@ def track_reassigned_ridge(
             "events": [event for event in branch_events if event["time_s"] <= t[last_col]],
             "mode": "rolling" if right_lookahead_frames is not None else "unsupported_global",
         }
-    path = sorted(set(left + [(anchor_col, anchor_row)] + right))
-    if observe_branches:
         diagnostics["ridge_branch_diagnostics"]["dp_points_s_hz"] = [
             [float(t[col]), float(freqs[row])] for col, row in path
         ]
-    _profile_dp_end = time.perf_counter() if diagnostics is not None else None
-    if len(path) < (3 if duration < 0.0012 else 4):
-        if diagnostics is not None:
-            diagnostics.update({"model_success": False, "stop_reason": "too_few_points"})
-        return None
-    col_idx = np.asarray([p[0] for p in path], dtype=int)
-    row_idx = np.asarray([p[1] for p in path], dtype=int)
-    minimum_duration = (min(0.00025, 0.3 * duration) if duration < 0.0012 else 0.0005)
-    if t[col_idx[-1]] - t[col_idx[0]] < minimum_duration:
-        if diagnostics is not None:
-            diagnostics.update({"model_success": False, "stop_reason": "too_short"})
-        return None
-    # The reassigned image is already concentrated around the ridge.
-    # Refine the FFT-cell centre with its original (unsmoothed) power in a
-    # bounded +/-3-bin neighborhood. A Gaussian proximity kernel stops a
-    # distant harmonic pulling the centroid away from the selected path.
-    ridge_frequencies = freqs[row_idx].astype(float).copy()
-    if subbin_refine:
-        for j, (ri, ci) in enumerate(zip(row_idx, col_idx)):
-            if left_normal_search and ci < anchor_col:
-                continue
-            neighbors = np.arange(max(0, ri - 3), min(rows, ri + 4))
-            weights = np.maximum(0.0, reassigned[neighbors, ci]) * np.exp(
-                -0.5 * ((neighbors - ri) / 2.25) ** 2
-            )
-            if np.sum(weights) > 1e-30:
-                ridge_frequencies[j] = float(
-                    np.dot(freqs[neighbors], weights) / np.sum(weights)
-                )
-    amplitude = np.sqrt(regular[row_idx, col_idx] / max(regular.max(), 1e-30))
-    curve = np.column_stack([t[col_idx], ridge_frequencies, amplitude])
-    if left_normal_search:
-        _position_left_peaks(curve, row_idx, col_idx, np.searchsorted(col_idx, anchor_col),
-                             evidence, regular, t, freqs, dt, df)
     _profile_path = time.perf_counter() if diagnostics is not None else None
     completion_diag = None
     if normal_edge_completion is None:
@@ -834,6 +878,17 @@ def track_reassigned_ridge(
             min_snr_db=0.0 if experimental_endpoints else extension_min_snr_db,
             max_weak_frames=4 if experimental_endpoints else 2,
             return_diagnostics=True,
+        )
+    if cuts and complete_ends:
+        # Completion must not reconnect a rejected fragment.
+        keep = (curve[:, 0] >= lower) & (curve[:, 0] <= upper)
+        completion_diag["left_points"] -= int(np.sum(curve[:, 0] < lower))
+        completion_diag["right_points"] -= int(np.sum(curve[:, 0] > upper))
+        curve = curve[keep]
+        completion_diag.update(start_time_s=float(curve[0, 0]), end_time_s=float(curve[-1, 0]))
+        span = t[-1] - t[0] if normal_edge_completion else stop - start
+        completion_diag["coverage_fraction"] = float(
+            np.clip((curve[-1, 0] - curve[0, 0]) / span, 0, 1)
         )
     if diagnostics is not None and endpoint_score_config is not None:
         from .endpoint_stop_score import extract_indicators, propose_right_stop
