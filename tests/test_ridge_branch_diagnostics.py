@@ -77,7 +77,7 @@ def test_default_preference_and_explicit_disable(monkeypatch):
     audio=np.ones(4000)
     d1,d2,d3,d4={},{},{},{}
     config=tracking.default_ridge_preference_config()
-    assert config==dict(e_min=.8,min_descent_gain_bins=.5,
+    assert config==dict(e_min=.8,evidence_weights=(4,3,2,1),min_descent_gain_bins=.5,
                         include_selected_peak=True,protect_descending_tail=True)
     a=tracking.track_reassigned_ridge(audio,sr,diagnostics=d1,**kw)
     b=tracking.track_reassigned_ridge(audio,sr,diagnostics=d2,ridge_preference_config=config,**kw)

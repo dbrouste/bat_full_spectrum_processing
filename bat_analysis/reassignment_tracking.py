@@ -10,11 +10,12 @@ from scipy.interpolate import RegularGridInterpolator
 from scipy.ndimage import gaussian_filter
 from .reassignment import reassigned_spectrogram
 
-# Production preference: the tested I_reachable_tail configuration.
+# Production preference: I_reachable_tail with early-weighted Evidence.
 # Resolve a fresh dictionary per call; explicit None remains the legacy baseline.
 def default_ridge_preference_config():
     return {
         "e_min": 0.8,
+        "evidence_weights": (4, 3, 2, 1),
         "min_descent_gain_bins": 0.5,
         "include_selected_peak": True,
         "protect_descending_tail": True,
@@ -143,7 +144,23 @@ def _prefer_descending(candidates, config, seed):
     d = max(alternatives, key=lambda c: c["original_score"])
     def ratio(a, b):
         return a / b if a is not None and b is not None and b > 0 else None
-    e = ratio(d["evidence"], p["evidence"])
+    weights = config.get("evidence_weights")
+    if weights is None:
+        descending_evidence, selected_evidence = d["evidence"], p["evidence"]
+    else:
+        weights = np.asarray(weights, dtype=float)
+        if (weights.shape != (4,) or not np.isfinite(weights).all()
+                or np.any(weights <= 0)):
+            raise ValueError("evidence_weights must contain four positive finite weights")
+        def weighted_evidence(candidate):
+            values = np.asarray([point.get("evidence") for point in candidate["points"]],
+                                dtype=float)
+            if not np.isfinite(values).all():
+                return None
+            return float(np.average(values, weights=weights))
+        descending_evidence = weighted_evidence(d)
+        selected_evidence = weighted_evidence(p)
+    e = ratio(descending_evidence, selected_evidence)
     if e is None or not config["e_min"] <= e <= 1.25:
         return None
     if d["evidence"] < 0.13 or p["original_score"] - d["original_score"] > 5.0:

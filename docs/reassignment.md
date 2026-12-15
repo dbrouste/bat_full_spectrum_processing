@@ -842,3 +842,8 @@ disables them for reproducible historical baselines. Explicit non-four-frame
 lookahead without a preference configuration retains the legacy mode.
 The fast modelling entrypoint inherits the same defaults. This activation
 does not retune the P3 thresholds or establish independent validation.
+
+The production Evidence ratio now uses the ratio of weighted means over
+the same four frames, with weights (4, 3, 2, 1). The median absolute
+Evidence floor, DP loss and slope safeguards are unchanged. Explicit
+configurations without evidence_weights retain the historical median ratio.

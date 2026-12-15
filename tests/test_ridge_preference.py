@@ -45,3 +45,23 @@ def test_protection_is_bounded_and_stops_at_plateau_or_weak_evidence():
     e[6,3]=.1
     assert _protected_descent_end(path,[(1,0,1)],t,e,snr)==t[2]
     assert _protected_descent_end(path,[],t,e,snr) is None
+
+def test_early_weighted_evidence_accepts_fading_descent():
+    import numpy as np
+    p = candidate("continuation", True, .952, .5, 2, 0)
+    d = candidate("descending", False, .611, .49, 2, 3)
+    p["points"] = [dict(evidence=e, velocity_bins=0) for e in (1.077,.768,.889,1.015)]
+    d["points"] = [dict(evidence=e, velocity_bins=v)
+                   for e,v in zip((1.023,.694,.529,.235),(3,2,1,1))]
+    cfg = dict(e_min=.8,min_descent_gain_bins=.5)
+    assert _prefer_descending([p,d],cfg,{}) is None
+    cfg["evidence_weights"] = (4,3,2,1)
+    # Exact weighted ratio is about .794, still below .8.
+    assert _prefer_descending([p,d],cfg,{}) is None
+    d["points"][0]["evidence"] = 1.05
+    assert _prefer_descending([p,d],cfg,{}) == 3
+    d["points"][0]["evidence"] = np.nan
+    assert _prefer_descending([p,d],cfg,{}) is None
+    d["points"][0]["evidence"] = 1.05
+    d["original_score"] = 4
+    assert _prefer_descending([p,d],cfg,{}) is None
