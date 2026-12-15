@@ -847,3 +847,11 @@ The production Evidence ratio now uses the ratio of weighted means over
 the same four frames, with weights (4, 3, 2, 1). The median absolute
 Evidence floor, DP loss and slope safeguards are unchanged. Explicit
 configurations without evidence_weights retain the historical median ratio.
+
+P4 delayed bifurcation discovery is enabled by default. It examines reachable
+local maxima within the four-frame continuation, including off-peak first
+steps. Set four_frame_bifurcation=False in an explicit preference configuration
+to reproduce the previous candidate generation. D03 development replay improved
+mean normal error from 0.42438 to 0.41959 kHz_eq and mean absolute end time
+error from 0.50630 to 0.48434 ms; 51 ends improved and 59 degraded by more
+than 0.1 ms. User approved activation despite the regression on chirp 18.

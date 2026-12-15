@@ -19,6 +19,7 @@ def default_ridge_preference_config():
         "min_descent_gain_bins": 0.5,
         "include_selected_peak": True,
         "protect_descending_tail": True,
+        "four_frame_bifurcation": True,
     }
 
 
