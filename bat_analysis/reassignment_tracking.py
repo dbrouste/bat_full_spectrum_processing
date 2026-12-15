@@ -415,7 +415,10 @@ def track_reassigned_ridge(
         scores and tie-breaking, without the Python loop over velocities.
         """
         # Keep the existing rightward limit; steep FM onsets need more room.
-        left_step = 6000.0 if max_step_hz is None else max_step_hz
+        left_step = upper_step
+        if max_step_hz is None and not experimental_endpoints:
+            left_step = 6000.0 if duration < 0.0012 else 80_000_000 * dt
+
         left_max_velocity = max(2, min(int(round(left_step / df)), rows - 1))
         velocities = np.arange(left_max_velocity + 1 if direction == -1 else max_velocity + 1)
         score = np.full((rows, len(velocities)), -1e9)
