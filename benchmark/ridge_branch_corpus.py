@@ -97,6 +97,7 @@ def collect_one(task):
         diag = {}
         try:
             curve = track_reassigned_candidate(y, sr, detected[ci], diagnostics=diag,
+                                              ridge_preference_config=None,
                                                ridge_branch_diagnostics=True)
         except Exception as exc:
             result["tracking_errors"].append(dict(candidate_index=ci, error=repr(exc)))

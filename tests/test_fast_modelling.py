@@ -72,3 +72,19 @@ def test_ms_as_seconds_rejected_before_expensive_stft():
             time_mid=.005, duration=2.0, seed_freq_hz=80000,
             time_bounds_s=(.004, .006),
         )
+
+def test_fast_model_passes_explicit_legacy_disable(monkeypatch):
+    received=[]
+    def fake_track(y,sr,**kwargs):
+        received.append(kwargs)
+        return None
+    monkeypatch.setattr(tracking,"track_reassigned_ridge",fake_track)
+    x=np.zeros(10000)
+    kw=dict(time_mid=.01,duration=.003)
+    process_reassigned_fast(x,384000,**kw)
+    assert "ridge_preference_config" not in received[-1]
+    process_reassigned_fast(x,384000,ridge_preference_config=None,**kw)
+    assert received[-1]["ridge_preference_config"] is None
+    config=tracking.default_ridge_preference_config()
+    process_reassigned_fast(x,384000,ridge_preference_config=config,**kw)
+    assert received[-1]["ridge_preference_config"]==config

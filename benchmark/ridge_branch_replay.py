@@ -61,7 +61,7 @@ def collect(task):
     divergence=[]
     for ci,mi in matches:
         chirp,t,f,ref=manual[mi]
-        base=track_reassigned_candidate(y,sr,candidates[ci])
+        base=track_reassigned_candidate(y,sr,candidates[ci],ridge_preference_config=None)
         base_score=measure(t,f,ref,base,snr)
         base_div=divergence_profile(t,f,base)
         baseline_case=base_div is not None and base_div['onset'] is not None

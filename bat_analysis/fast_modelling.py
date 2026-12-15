@@ -33,12 +33,15 @@ def process_reassigned_fast(
     reassignment_peak_anchored_window=True,
     reassignment_cross_seed_velocity_penalty=0.6,
     reassignment_cross_seed_position_penalty=0.01,
-    ridge_preference_config=None,
+    ridge_preference_config="default",
     ridge_branch_diagnostics=False,
 ):
     """Model a ridge with the same convention as modelling.process_full_spectrum.
 
     Returns [chunk-relative time_s, frequency_hz, normalized amplitude].
+    Omit ridge_preference_config for production defaults; explicit None disables
+    descending-ridge preference for legacy comparisons.
+
     The 15 ms chunk start is *only* a time-origin convention; the underlying
     Reassignment tracker analyses its own local acoustic window.
     """
@@ -63,7 +66,7 @@ def process_reassigned_fast(
         else None
     )
     branch_options = {}
-    if ridge_preference_config is not None:
+    if ridge_preference_config != "default":
         branch_options["ridge_preference_config"] = ridge_preference_config
     if ridge_branch_diagnostics:
         branch_options["ridge_branch_diagnostics"] = True

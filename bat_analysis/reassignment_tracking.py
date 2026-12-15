@@ -10,6 +10,16 @@ from scipy.interpolate import RegularGridInterpolator
 from scipy.ndimage import gaussian_filter
 from .reassignment import reassigned_spectrogram
 
+# Production preference: the tested I_reachable_tail configuration.
+# Resolve a fresh dictionary per call; explicit None remains the legacy baseline.
+def default_ridge_preference_config():
+    return {
+        "e_min": 0.8,
+        "min_descent_gain_bins": 0.5,
+        "include_selected_peak": True,
+        "protect_descending_tail": True,
+    }
+
 
 def choose_reassignment_resolution(duration_s, n_fft=None, hop=None):
     """Select temporal resolution for steep sub-millisecond chirps.
@@ -202,7 +212,7 @@ def track_reassigned_ridge(
     experimental_endpoints=False, experimental_left_snr_db=None,
     experimental_right_evidence_pct=None, right_lookahead_frames=4,
     normal_edge_completion=None, endpoint_score_config=None,
-    ridge_branch_diagnostics=False, ridge_preference_config=None,
+    ridge_branch_diagnostics=False, ridge_preference_config="default",
 ):
     """Return absolute-time ridge [time_s, freq_hz, normalized amplitude].
 
@@ -212,6 +222,11 @@ def track_reassigned_ridge(
     limits each rightward decision to that many frames, counting the candidate
     frame (four by default). Pass None for global rightward optimization.
     The leftward anchor approach still uses the global optimization.
+    The default four-frame tracker enables reachable descending-ridge preference
+    and bounded tail protection. Pass ridge_preference_config=None to reproduce
+    the legacy baseline. Explicit non-four-frame lookahead retains its legacy
+    behavior when no preference configuration is supplied.
+
     Experimental endpoints use a default ridge step limit of 6 kHz per frame
     and normal edge completion. Pass max_step_hz to override the step limit.
     Pass normal_edge_completion=False to compare against vertical completion.
@@ -257,6 +272,14 @@ def track_reassigned_ridge(
         or right_lookahead_frames < 1
     ):
         raise ValueError("right_lookahead_frames must be a positive integer or None")
+    if ridge_preference_config == "default":
+        ridge_preference_config = (default_ridge_preference_config()
+                                   if right_lookahead_frames == 4 else None)
+    if ridge_preference_config is not None and not isinstance(ridge_preference_config, dict):
+        raise ValueError("ridge_preference_config must be 'default', None or a dict")
+    if diagnostics is not None:
+        diagnostics["ridge_preference_config"] = (
+            dict(ridge_preference_config) if ridge_preference_config is not None else None)
     if search_margin_ms is None:
         if time_bounds_s is None:
             search_margin_ms = 1.0

@@ -829,3 +829,16 @@ summary of the slowest five; the full application benchmark is
 `benchmark_ridge_parallel.py`. Speed figures measured only on
 isolated kernels or manually interpolated trajectories are **not**
 valid substitutes for full-WAV timing in the Windows portable build.
+
+
+### Default descending-ridge preference
+
+The four-frame tracker now enables the tested I_reachable_tail configuration
+by default (E80, mean descent gain >= 0.5 bin/frame, reachable lower peak
+compared against the actual DP choice, bounded Evidence/SNR-supported tail
+protection). The P1/P2/P3 settings are centralized in
+`default_ridge_preference_config()`. Explicit `ridge_preference_config=None`
+disables them for reproducible historical baselines. Explicit non-four-frame
+lookahead without a preference configuration retains the legacy mode.
+The fast modelling entrypoint inherits the same defaults. This activation
+does not retune the P3 thresholds or establish independent validation.
