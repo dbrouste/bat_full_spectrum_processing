@@ -287,7 +287,7 @@ def track_reassigned_ridge(
     tail_min_relative_db=-22.0, trim_echo_rebound=True, diagnostics=None,
     experimental_endpoints=False, experimental_left_snr_db=None,
     experimental_right_evidence_pct=None, right_lookahead_frames=4,
-    normal_edge_completion=None, endpoint_score_config=None, left_normal_search=False,
+    normal_edge_completion=None, endpoint_score_config="default", left_normal_search=False,
     ridge_branch_diagnostics=False, ridge_preference_config="default",
     check_gap_alignment=True,
 ):
@@ -312,10 +312,10 @@ def track_reassigned_ridge(
     Experimental endpoints use a default ridge step limit of 6 kHz per frame
     and normal edge completion. Pass max_step_hz to override the step limit.
     Pass normal_edge_completion=False to compare against vertical completion.
-    With diagnostics, pass endpoint_stop_score.V1_STANDARD_CONFIG or
-    V1_D04_CONFIG (experimental endpoints, 12 dB left and 50% right) as
-    endpoint_score_config. V0_REVIEW_CONFIG replays the original review.
-    All profiles are diagnostic only and use the endpoint_stop_score_v0 key.
+    Diagnostics use endpoint_stop_score.V1_STANDARD_CONFIG by default in
+    both tracking modes. Pass endpoint_score_config=None to skip scoring,
+    or an explicit profile such as V1_D04_CONFIG or V0_REVIEW_CONFIG.
+    The proposal in endpoint_stop_score_v0 never trims the returned curve.
 
     Set check_gap_alignment=False to keep the original DP bridges across
     low-Evidence intervals between offset FM fragments.
@@ -364,6 +364,8 @@ def track_reassigned_ridge(
     if ridge_preference_config is not None and not isinstance(ridge_preference_config, dict):
         raise ValueError("ridge_preference_config must be 'default', None or a dict")
     if diagnostics is not None:
+        # A reused diagnostics dict must not retain a previous proposal on failure.
+        diagnostics.pop("endpoint_stop_score_v0", None)
         diagnostics["ridge_preference_config"] = (
             dict(ridge_preference_config) if ridge_preference_config is not None else None)
     if search_margin_ms is None:
@@ -892,7 +894,9 @@ def track_reassigned_ridge(
             np.clip((curve[-1, 0] - curve[0, 0]) / span, 0, 1)
         )
     if diagnostics is not None and endpoint_score_config is not None:
-        from .endpoint_stop_score import extract_indicators, propose_right_stop
+        from .endpoint_stop_score import V1_STANDARD_CONFIG, extract_indicators, propose_right_stop
+        if endpoint_score_config == "default":
+            endpoint_score_config = V1_STANDARD_CONFIG
         indicators = extract_indicators(
             curve, times_s=t, freqs_hz=freqs, evidence=evidence, snr_db=snr,
         )

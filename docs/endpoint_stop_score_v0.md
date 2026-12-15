@@ -1,25 +1,19 @@
-# Score local de fin de chirp — fiche de cadrage V0
+# Score local de fin de chirp
 
-Mise à jour du 15 décembre 2026. Les profils V1 restent expérimentaux.
-Le score propose une fin droite sans modifier la trajectoire retournée.
+Le diagnostic de fin droite utilise **`V1_STANDARD_CONFIG` par défaut**.
+Le score propose une fin sans modifier la trajectoire retournée.
 
 ## Profils V1
 
-Pour le suivi standard, utiliser `V1_STANDARD_CONFIG` dans
-`bat_analysis.endpoint_stop_score`. Pour la revue D04, utiliser
-`V1_D04_CONFIG` avec `experimental_endpoints=True`,
-`experimental_left_snr_db=12` et `experimental_right_evidence_pct=50`.
-Le profil seul ne change pas le mode de suivi.
+Fournir un dictionnaire `diagnostics` suffit pour calculer le score, y compris
+en mode de suivi D04. Sans dictionnaire ou avec `endpoint_score_config=None`,
+le suivi ne calcule pas le score.
 
 ```python
-from bat_analysis.endpoint_stop_score import V1_STANDARD_CONFIG
 from bat_analysis.reassignment_tracking import track_reassigned_candidate
 
 diagnostics = {}
-curve = track_reassigned_candidate(
-    y, sr, candidate, diagnostics=diagnostics,
-    endpoint_score_config=V1_STANDARD_CONFIG,
-)
+curve = track_reassigned_candidate(y, sr, candidate, diagnostics=diagnostics)
 stop = diagnostics.get("endpoint_stop_score_v0", {})
 proposed_time_s = stop.get("proposed_time_s")
 ```
@@ -28,6 +22,13 @@ La clé historique du diagnostic reste commune aux trois profils. Les seuils
 V1 sont de 0,549 en standard et de 0,517 en D04. La persistance vaut 0 ms.
 Le premier franchissement après l’ancrage propose le point précédent.
 Sans franchissement, la proposition est absente.
+
+Pour reproduire l’expérience D04, passer explicitement
+`endpoint_score_config=V1_D04_CONFIG` depuis `bat_analysis.endpoint_stop_score`,
+avec `experimental_endpoints=True`, `experimental_left_snr_db=12` et
+`experimental_right_evidence_pct=50`. Ce profil a été ajusté sur les crêtes
+denses obtenues avec la complétion normale et une limite de 6 kHz par trame.
+Il ne sélectionne pas lui-même le mode de suivi.
 
 ### Comparaison exploratoire sur le développement D03
 
@@ -40,13 +41,21 @@ Les partitions indépendantes de validation et de test restent fermées.
 | Suivi | Profil | Score de fin /100 | Erreur absolue moyenne (ms) | Avances > 0,2 ms | Retards > 0,2 ms |
 |---|---|---:|---:|---:|---:|
 | Standard | V0 | 59,91 | 0,257 | 67 | 96 |
-| Standard | V1 | 63,23 | 0,224 | 62 | 84 |
+| Standard | V1 standard | 63,23 | 0,224 | 62 | 84 |
+| Standard | V1 D04 | 61,89 | 0,227 | 67 | 88 |
 | D04 | V0 | 60,71 | 0,253 | 67 | 90 |
-| D04 | V1 | 62,40 | 0,223 | 68 | 86 |
+| D04 | V1 standard | 63,23 | 0,224 | 63 | 84 |
+| D04 | V1 D04 | 62,40 | 0,223 | 68 | 86 |
 
 Chaque comparaison conserve la fin du suivi en l’absence de proposition
-valide. En standard, V1 propose une fin pour 583 trajectoires contre 524
-pour V0. Le score de fin est `100 × exp(−(D/3)²)`, avec
+valide. Pour chaque mode de suivi, les deux profils sont rejoués sur les
+mêmes crêtes denses. Sur les trajectoires standard, V1 standard propose
+583 fins contre 564 pour V1 D04 et 524 pour V0. V1 standard obtient le
+meilleur score moyen de fin dans les deux modes en validation croisée.
+Sur les données d’ajustement du suivi standard, les constantes finales
+donnent en revanche 64,12 pour V1 D04 et 63,45 pour V1 standard.
+
+Le score de fin est `100 × exp(−(D/3)²)`, avec
 `D = hypot(10 × Δt_ms, Δf_kHz)`. La recherche pénalise les coupes précoces
 et donne autant de poids à la moyenne par session qu’à la moyenne par chirp.
 La variante prudente a été choisie après comparaison sur le développement.

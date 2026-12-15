@@ -291,6 +291,14 @@ def evaluate(annotation_file, wav_dir, *, n_fft=None, hop=None,
                          'median_frequency_ratio': h.median_frequency_ratio}
                         for h in harmonic_segments
                     ]
+            # Keep the JSON report compact and serializable.
+            if "endpoint_stop_score_v0" in diag:
+                stop = diag["endpoint_stop_score_v0"]
+                diag["endpoint_stop_score_v0"] = {
+                    key: stop[key] for key in (
+                        "start_s", "proposed_index", "proposed_time_s", "current_time_s"
+                    )
+                }
             item["diagnostics"] = diag
         summary.update(
             tracking_succeeded=len(errors),

@@ -26,7 +26,7 @@ V0_REVIEW_CONFIG = {'scales': {'relative_evidence': [0.7, 0.2],
  'persistence_ms': 0.04}
 
 
-# Opt-in diagnostic profiles fitted on D03 development only (tracker a490efb).
+# Diagnostic profiles fitted on D03 development only (tracker a490efb).
 # Each scale is ordered (continue, stop). See docs/endpoint_stop_score_v0.md.
 V1_STANDARD_CONFIG = {
     "weights": {
@@ -77,7 +77,9 @@ def extract_indicators(curve, *, times_s, freqs_hz, evidence, snr_db):
     Use up to four previous points for the causal slope and prediction.
     Sample flanks two frequency bins away in normalized grid coordinates.
     """
-    time, frequency = np.asarray(curve, dtype=float)[:, :2].T
+    # Modelling wrappers shift the returned curve to chunk-relative time in place.
+    # Keep the diagnostic samples in the same absolute coordinates as start_s.
+    time, frequency = np.asarray(curve, dtype=float)[:, :2].T.copy()
     positions = np.column_stack((frequency, time))
     sample_evidence = RegularGridInterpolator(
         (freqs_hz, times_s), evidence, bounds_error=False, fill_value=np.nan,

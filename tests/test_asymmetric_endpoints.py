@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from bat_analysis.asymmetric_endpoints import refine_asymmetric_endpoints as refine
 from bat_analysis.endpoint_stop_score import (
-    INDICATORS, V1_D04_CONFIG, V1_STANDARD_CONFIG, propose_right_stop,
+    INDICATORS, V0_REVIEW_CONFIG, V1_D04_CONFIG, V1_STANDARD_CONFIG, propose_right_stop,
 )
 from bat_analysis.reassignment_tracking import track_reassigned_ridge
 
@@ -103,6 +103,7 @@ def synthetic_audio():
 
 
 @pytest.mark.parametrize("profile, options", [
+    (V0_REVIEW_CONFIG, {}),
     (V1_STANDARD_CONFIG, {}),
     (V1_D04_CONFIG, dict(experimental_endpoints=True, experimental_left_snr_db=12,
                          experimental_right_evidence_pct=50)),
@@ -110,7 +111,9 @@ def synthetic_audio():
 def test_v1_stop_diagnostic_preserves_returned_curve(profile, options):
     y, sr, kw = synthetic_audio()
     before, after = {}, {}
-    reference = track_reassigned_ridge(y, sr, diagnostics=before, **kw, **options)
+    reference = track_reassigned_ridge(
+        y, sr, diagnostics=before, endpoint_score_config=None, **kw, **options,
+    )
     curve = track_reassigned_ridge(
         y, sr, diagnostics=after, endpoint_score_config=profile, **kw, **options,
     )
@@ -120,6 +123,42 @@ def test_v1_stop_diagnostic_preserves_returned_curve(profile, options):
     diagnostic = after["endpoint_stop_score_v0"]
     assert diagnostic["current_time_s"] == reference[-1, 0]
     assert len(diagnostic["score"]) == len(diagnostic["indicators"]["time_s"])
+    expected = propose_right_stop(
+        diagnostic["indicators"], start_s=diagnostic["start_s"], **profile,
+    )
+    np.testing.assert_array_equal(diagnostic["score"], expected["score"])
+
+
+@pytest.mark.parametrize("options", [
+    {},
+    dict(experimental_endpoints=True, experimental_left_snr_db=12,
+         experimental_right_evidence_pct=50),
+])
+def test_default_diagnostic_uses_standard_profile_in_both_modes(options):
+    y, sr, kw = synthetic_audio()
+    diag = {}
+    curve = track_reassigned_ridge(y, sr, diagnostics=diag, **kw, **options)
+    stop = diag["endpoint_stop_score_v0"]
+    expected = propose_right_stop(
+        stop["indicators"], start_s=stop["start_s"], **V1_STANDARD_CONFIG,
+    )
+    np.testing.assert_array_equal(stop["score"], expected["score"])
+    assert stop["proposed_index"] == expected["proposed_index"]
+    assert stop["proposed_time_s"] == expected["proposed_time_s"]
+    assert not np.shares_memory(curve, stop["indicators"]["time_s"])
+    plain = track_reassigned_ridge(y, sr, **kw, **options)
+    np.testing.assert_array_equal(curve, plain)
+
+
+def test_no_score_work_without_diagnostics_or_when_disabled(monkeypatch):
+    y, sr, kw = synthetic_audio()
+    diag = {"endpoint_stop_score_v0": {"proposed_time_s": 1.0}}
+    def forbidden(*args, **kwargs):
+        pytest.fail("unexpected endpoint score extraction")
+    monkeypatch.setattr("bat_analysis.endpoint_stop_score.extract_indicators", forbidden)
+    track_reassigned_ridge(y, sr, **kw)
+    track_reassigned_ridge(y, sr, diagnostics=diag, endpoint_score_config=None, **kw)
+    assert "endpoint_stop_score_v0" not in diag
 
 
 @pytest.mark.parametrize("profile", [V1_STANDARD_CONFIG, V1_D04_CONFIG])
@@ -146,7 +185,10 @@ def test_disabled_default_is_exact_and_has_no_new_diagnostics(monkeypatch):
     np.testing.assert_array_equal(normal,disabled)
     np.testing.assert_array_equal(y,before)
     assert 'experimental_endpoint_refinement' not in a and 'experimental_endpoint_refinement' not in b
-    assert {k:v for k,v in a.items() if k!='timings_ms'}=={k:v for k,v in b.items() if k!='timings_ms'}
+    np.testing.assert_equal(
+        {k:v for k,v in a.items() if k!='timings_ms'},
+        {k:v for k,v in b.items() if k!='timings_ms'},
+    )
 
 
 def test_experiment_keeps_legacy_guards_and_freezes_a_threshold_independent_probe(monkeypatch):

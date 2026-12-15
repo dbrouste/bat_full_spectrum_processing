@@ -179,6 +179,24 @@ def test_reference_snr_follows_manual_frequency_and_is_finite():
     assert np.mean(on) > np.mean(off) + 20
 
 
+def test_endpoint_decision_is_json_serializable(tmp_path, monkeypatch):
+    sr = 384000
+    audio = np.zeros(int(0.04 * sr))
+    t = np.arange(int(0.002 * sr)) / sr
+    start = int(0.020 * sr)
+    audio[start:start+len(t)] = np.sin(2 * np.pi * (30000*t - 1.25e6*t**2)) * np.hanning(len(t))
+    sf.write(tmp_path / "sample.wav", audio, sr)
+    annotation = tmp_path / "manual.json"
+    annotation.write_text(json.dumps({"files": {"sample.wav": {"chirps": [_chirp(1)]}}}))
+    candidate = {"time_mid": 0.021, "peak_freq_hz": 27500., "duration": 0.002}
+    monkeypatch.setattr(detector_benchmark, "detect_candidates_snr_blobs",
+                        lambda *args, **kwargs: [candidate])
+    report = detector_benchmark.evaluate(annotation, tmp_path)
+    decision = json.loads(json.dumps(report))["details"][0]["diagnostics"]["endpoint_stop_score_v0"]
+    assert decision["current_time_s"] > decision["start_s"]
+    assert "proposed_time_s" in decision
+
+
 def test_end_to_end_benchmark_counts_only_manual_and_scores_unmatched(tmp_path, monkeypatch):
     sr = 96_000
     sf.write(tmp_path / "sample.wav", np.zeros(4800), sr)
