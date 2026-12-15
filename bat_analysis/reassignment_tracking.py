@@ -659,6 +659,38 @@ def track_reassigned_ridge(
                     # Compare the actual DP choice, even when off-peak. A single
                     # reachable lower maximum suffices. Keep distinct peaks.
                     distinct = [velocity] + [v for v in distinct if v >= velocity + 2]
+                # P4: inspect the best four-frame continuation from every
+                # admissible first descent, even if its first cell is off-peak.
+                # Require a later reachable local maximum separated from the
+                # original DP path by at least two frequency bins.
+                if (ridge_preference_config and ridge_preference_config.get("four_frame_bifurcation")
+                        and stop-i == 4 and include_selected):
+                    def preview(v0):
+                        rr, vv = row, v0
+                        result = []
+                        for j in range(i, stop):
+                            if j != i:
+                                f = future_by_frame[j]
+                                opts = reward[next_rows[rr], j] + f[next_rows[rr], velocities] - slope_cost[:, vv]
+                                opts[~valid[rr]] = -np.inf
+                                vv = int(np.argmax(opts))
+                            rr = int(next_rows[rr, vv])
+                            result.append(rr)
+                        return result
+                    base_rows = preview(velocity)
+                    for v in v_valid:
+                        if v <= velocity or v in distinct:
+                            continue
+                        for offset, rr in enumerate(preview(int(v))[1:], 1):
+                            cc = col + offset
+                            value = evidence[rr, cc]
+                            if (base_rows[offset]-rr >= 2 and value > 0
+                                    and (rr == 0 or value >= evidence[rr-1, cc])
+                                    and (rr == rows-1 or value >= evidence[rr+1, cc])
+                                    and ((rr > 0 and value > evidence[rr-1, cc])
+                                         or (rr < rows-1 and value > evidence[rr+1, cc]))):
+                                distinct.append(int(v))
+                                break
                 if len(distinct) >= 2:
                     predicted = float(previous_velocity if previous_velocity is not None else velocity)
                     continuation = (velocity if include_selected else

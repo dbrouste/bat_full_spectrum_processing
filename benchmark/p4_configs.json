@@ -1,0 +1,28 @@
+{
+  "legacy": null,
+  "develop": {
+    "e_min": 0.8,
+    "evidence_weights": [
+      4,
+      3,
+      2,
+      1
+    ],
+    "min_descent_gain_bins": 0.5,
+    "include_selected_peak": true,
+    "protect_descending_tail": true
+  },
+  "P4": {
+    "e_min": 0.8,
+    "evidence_weights": [
+      4,
+      3,
+      2,
+      1
+    ],
+    "min_descent_gain_bins": 0.5,
+    "include_selected_peak": true,
+    "protect_descending_tail": true,
+    "four_frame_bifurcation": true
+  }
+}
