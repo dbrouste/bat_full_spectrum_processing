@@ -25,6 +25,52 @@ V0_REVIEW_CONFIG = {'scales': {'relative_evidence': [0.7, 0.2],
  'threshold': 0.35,
  'persistence_ms': 0.04}
 
+
+# Opt-in diagnostic profiles fitted on D03 development only (tracker a490efb).
+# Each scale is ordered (continue, stop). See docs/endpoint_stop_score_v0.md.
+V1_STANDARD_CONFIG = {
+    "weights": {
+        "relative_evidence": 0.422,
+        "absolute_evidence": 0.003,
+        "snr_db": 0.030,
+        "evidence_decay_per_ms": 0.262,
+        "normal_contrast": 0.248,
+        "prediction_error_khz": 0.035,
+    },
+    "threshold": 0.549,
+    "persistence_ms": 0.0,
+    "scales": {
+        "relative_evidence": [0.721, 0.024],
+        "absolute_evidence": [0.776, 0.049],
+        "snr_db": [18.127, 5.516],
+        "evidence_decay_per_ms": [-0.213, 1.018],
+        "normal_contrast": [0.687, 0.096],
+        "prediction_error_khz": [0.057, 0.935],
+    },
+}
+
+V1_D04_CONFIG = {
+    "weights": {
+        "relative_evidence": 0.365,
+        "absolute_evidence": 0.0,
+        "snr_db": 0.100,
+        "evidence_decay_per_ms": 0.266,
+        "normal_contrast": 0.228,
+        "prediction_error_khz": 0.041,
+    },
+    "threshold": 0.517,
+    "persistence_ms": 0.0,
+    "scales": {
+        "relative_evidence": [0.700, 0.070],
+        "absolute_evidence": [0.723, 0.067],
+        "snr_db": [15.646, 4.670],
+        "evidence_decay_per_ms": [-0.204, 1.073],
+        "normal_contrast": [0.667, 0.099],
+        "prediction_error_khz": [0.076, 1.043],
+    },
+}
+
+
 def extract_indicators(curve, *, times_s, freqs_hz, evidence, snr_db):
     """Extract score inputs from the dense ridge in tuned Evidence units.
 

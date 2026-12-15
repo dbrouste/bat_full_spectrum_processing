@@ -312,9 +312,10 @@ def track_reassigned_ridge(
     Experimental endpoints use a default ridge step limit of 6 kHz per frame
     and normal edge completion. Pass max_step_hz to override the step limit.
     Pass normal_edge_completion=False to compare against vertical completion.
-    With diagnostics, pass endpoint_stop_score.V0_REVIEW_CONFIG as
-    endpoint_score_config to replay the V0 stop on the completed ridge.
-    This score is diagnostic only.
+    With diagnostics, pass endpoint_stop_score.V1_STANDARD_CONFIG or
+    V1_D04_CONFIG (experimental endpoints, 12 dB left and 50% right) as
+    endpoint_score_config. V0_REVIEW_CONFIG replays the original review.
+    All profiles are diagnostic only and use the endpoint_stop_score_v0 key.
 
     Set check_gap_alignment=False to keep the original DP bridges across
     low-Evidence intervals between offset FM fragments.

@@ -1,7 +1,58 @@
 # Score local de fin de chirp — fiche de cadrage V0
 
-Date : 8 décembre 2026.
-Statut : score expérimental implémenté et profil de la revue enregistré.
+Mise à jour du 15 décembre 2026. Les profils V1 restent expérimentaux.
+Le score propose une fin droite sans modifier la trajectoire retournée.
+
+## Profils V1
+
+Pour le suivi standard, utiliser `V1_STANDARD_CONFIG` dans
+`bat_analysis.endpoint_stop_score`. Pour la revue D04, utiliser
+`V1_D04_CONFIG` avec `experimental_endpoints=True`,
+`experimental_left_snr_db=12` et `experimental_right_evidence_pct=50`.
+Le profil seul ne change pas le mode de suivi.
+
+```python
+from bat_analysis.endpoint_stop_score import V1_STANDARD_CONFIG
+from bat_analysis.reassignment_tracking import track_reassigned_candidate
+
+diagnostics = {}
+curve = track_reassigned_candidate(
+    y, sr, candidate, diagnostics=diagnostics,
+    endpoint_score_config=V1_STANDARD_CONFIG,
+)
+stop = diagnostics.get("endpoint_stop_score_v0", {})
+proposed_time_s = stop.get("proposed_time_s")
+```
+
+La clé historique du diagnostic reste commune aux trois profils. Les seuils
+V1 sont de 0,549 en standard et de 0,517 en D04. La persistance vaut 0 ms.
+Le premier franchissement après l’ancrage propose le point précédent.
+Sans franchissement, la proposition est absente.
+
+### Comparaison exploratoire sur le développement D03
+
+Le suivi de `develop` à `a490efb` a produit 603 trajectoires exploitables
+par mode pour 795 références et 604 associations sur 78 WAV positifs.
+Pour chacune des 12 sessions, le réglage utilise uniquement les 11 autres.
+Les constantes publiées ont ensuite été ajustées sur tout le développement.
+Les partitions indépendantes de validation et de test restent fermées.
+
+| Suivi | Profil | Score de fin /100 | Erreur absolue moyenne (ms) | Avances > 0,2 ms | Retards > 0,2 ms |
+|---|---|---:|---:|---:|---:|
+| Standard | V0 | 59,91 | 0,257 | 67 | 96 |
+| Standard | V1 | 63,23 | 0,224 | 62 | 84 |
+| D04 | V0 | 60,71 | 0,253 | 67 | 90 |
+| D04 | V1 | 62,40 | 0,223 | 68 | 86 |
+
+Chaque comparaison conserve la fin du suivi en l’absence de proposition
+valide. En standard, V1 propose une fin pour 583 trajectoires contre 524
+pour V0. Le score de fin est `100 × exp(−(D/3)²)`, avec
+`D = hypot(10 × Δt_ms, Δf_kHz)`. La recherche pénalise les coupes précoces
+et donne autant de poids à la moyenne par session qu’à la moyenne par chirp.
+La variante prudente a été choisie après comparaison sur le développement.
+Ces résultats ne constituent pas une validation indépendante.
+
+## Reproduire la revue V0
 
 Le profil `V0_REVIEW_CONFIG` dans `bat_analysis.endpoint_stop_score` reproduit
 les paramètres de la revue à 6 kHz par trame. Passer ce profil via
@@ -11,8 +62,7 @@ par défaut le plafond de 6 kHz. La revue utilise un SNR de 12 dB à gauche
 et une Evidence relative de 50 % à droite pour D04.
 
 L'entrée `endpoint_stop_score_v0` contient les indicateurs de la crête dense,
-les contributions, le score, la fin proposée et la fin D04. La proposition
-V0 sert à la revue. D04 détermine la trajectoire retournée.
+les contributions, le score, la fin proposée et la fin du suivi actif.
 
 ## Objectif et périmètre validés
 

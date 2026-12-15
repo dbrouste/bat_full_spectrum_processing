@@ -2,6 +2,9 @@
 import numpy as np
 import pytest
 from bat_analysis.asymmetric_endpoints import refine_asymmetric_endpoints as refine
+from bat_analysis.endpoint_stop_score import (
+    INDICATORS, V1_D04_CONFIG, V1_STANDARD_CONFIG, propose_right_stop,
+)
 from bat_analysis.reassignment_tracking import track_reassigned_ridge
 
 
@@ -97,6 +100,40 @@ def synthetic_audio():
     active=(t>=.004)&(t<=.012);u=t[active]-.004
     y[active]+=.6*np.sin(2*np.pi*(95000*u-.5*(35000/.008)*u*u))*np.sin(np.pi*u/.008)**2
     return y,sr,dict(time_mid=.008,duration=.008,seed_freq_hz=77500.)
+
+
+@pytest.mark.parametrize("profile, options", [
+    (V1_STANDARD_CONFIG, {}),
+    (V1_D04_CONFIG, dict(experimental_endpoints=True, experimental_left_snr_db=12,
+                         experimental_right_evidence_pct=50)),
+])
+def test_v1_stop_diagnostic_preserves_returned_curve(profile, options):
+    y, sr, kw = synthetic_audio()
+    before, after = {}, {}
+    reference = track_reassigned_ridge(y, sr, diagnostics=before, **kw, **options)
+    curve = track_reassigned_ridge(
+        y, sr, diagnostics=after, endpoint_score_config=profile, **kw, **options,
+    )
+    assert reference is not None
+    np.testing.assert_array_equal(curve, reference)
+    assert "endpoint_stop_score_v0" not in before
+    diagnostic = after["endpoint_stop_score_v0"]
+    assert diagnostic["current_time_s"] == reference[-1, 0]
+    assert len(diagnostic["score"]) == len(diagnostic["indicators"]["time_s"])
+
+
+@pytest.mark.parametrize("profile", [V1_STANDARD_CONFIG, V1_D04_CONFIG])
+def test_v1_single_crossing_stops_at_preceding_sample(profile):
+    assert set(profile["weights"]) == set(profile["scales"]) == set(INDICATORS)
+    assert sum(profile["weights"].values()) == pytest.approx(1.0)
+    times = np.arange(5) * 0.0001
+    indicators = {"time_s": times}
+    for name, (keep, stop) in profile["scales"].items():
+        indicators[name] = [keep, stop, keep, stop, keep]
+    result = propose_right_stop(indicators, start_s=times[1], **profile)
+    np.testing.assert_allclose(result["score"], [0, 1, 0, 1, 0])
+    assert result["proposed_index"] == 2
+    assert result["proposed_time_s"] == times[2]
 
 
 def test_disabled_default_is_exact_and_has_no_new_diagnostics(monkeypatch):
