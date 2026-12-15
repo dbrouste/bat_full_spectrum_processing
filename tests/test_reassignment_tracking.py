@@ -231,17 +231,30 @@ def test_left_normal_is_vertical_for_flat_track_and_oblique_for_descent():
     from bat_analysis.reassignment_tracking import _left_normal_peaks
     evidence = np.zeros((5, 5))
     evidence[3, 3] = 1
-    peaks = _left_normal_peaks(evidence, [0, 1], 0.0000625, 625.)
-    assert peaks[2, 2, 0] == 0
-    assert peaks[2, 2, 1] == pytest.approx(0.5)
-    assert peaks[3, 3, 1] == 1
-    assert peaks[2, 4, 1] == 0
+    peaks = _left_normal_peaks(evidence, [0, 1], 0.0000625, 625., 2)
+    assert peaks[2, 0] == 0
+    assert peaks[2, 1] == pytest.approx(0.5)
+    assert _left_normal_peaks(evidence, [1], 0.0000625, 625., 3)[3, 0] == 1
+    assert _left_normal_peaks(evidence, [1], 0.0000625, 625., 4)[2, 0] == 0
 
 
 def test_left_normal_does_not_wrap_at_window_boundary():
     from bat_analysis.reassignment_tracking import _left_normal_peaks
     evidence = np.zeros((5, 5))
     evidence[-1, :] = 1
-    peaks = _left_normal_peaks(evidence, [0, 3], 0.0000625, 625.)
+    peaks = _left_normal_peaks(evidence, [0, 3], 0.0000625, 625., 2)
     assert not peaks[0].any()
-    assert peaks[-2, 2, 0] == 1
+    assert peaks[-2, 0] == 1
+
+
+def test_left_secant_uses_four_steps_per_predecessor():
+    from bat_analysis.reassignment_tracking import _left_displacements
+    velocities = np.arange(4)
+    prev = np.maximum(np.arange(11)[:, None] - velocities, 0)
+    history = [np.broadcast_to(velocities, prev.shape),
+               np.zeros_like(prev), np.full_like(prev, 2)]
+    history[1][7, 1] = 3
+    # Candidate row 10, current step 3. Predecessor 1 has steps 1,3,2.
+    delta = _left_displacements(velocities, prev, history)
+    np.testing.assert_array_equal(delta[10, 3], [5, 9, 7, 8])
+    assert _left_displacements(velocities, prev, [])[0, 3, 0] == 3

@@ -213,24 +213,28 @@ def _protected_descent_end(path, overrides, times, evidence, snr, *,
     return result
 
 
-def _left_normal_peaks(evidence, velocities, dt, df):
-    """Bilinear maxima within +/-0.625 kHz_eq of each candidate centre."""
+def _left_normal_peaks(evidence, velocities, dt, df, col):
+    """Five bilinear samples per normal, within +/-0.625 kHz_eq."""
     from scipy.ndimage import map_coordinates
 
-    rows, cols = np.indices(evidence.shape, dtype=float)
-    peaks = np.empty((*evidence.shape, len(velocities)), dtype=float)
-    for k, velocity in enumerate(velocities):
-        # Tangent (-dt, velocity*df), in units of 0.5 ms and 5 kHz.
-        slope = velocity * df / dt * 0.0005 / 5000
-        dr = 625 / df / np.hypot(1, slope)
-        dc = 0.0000625 / dt * slope / np.hypot(1, slope)
-        peak = peaks[:, :, k]
-        peak[:] = evidence
-        for u in (-1, -0.5, 0.5, 1):
-            sample = map_coordinates(evidence, (rows + u*dr, cols + u*dc),
-                                     order=1, mode="constant", cval=0.0)
-            np.maximum(peak, sample, out=peak)
+    slope = np.asarray(velocities) * df / dt * 0.0005 / 5000
+    dr = 625 / df / np.hypot(1, slope)
+    dc = 0.0000625 / dt * slope / np.hypot(1, slope)
+    rows = np.arange(len(evidence))[:, None]
+    peaks = np.broadcast_to(evidence[:, col, None], (len(rows), len(slope))).copy()
+    for u in (-1, -0.5, 0.5, 1):
+        coords = np.broadcast_arrays(rows + u * dr, col + u * dc)
+        sample = map_coordinates(evidence, coords, order=1, mode="constant", cval=0.)
+        np.maximum(peaks, sample, out=peaks)
     return peaks
+
+
+def _left_displacements(velocities, safe_prev, history):
+    """Sum this step and up to three preceding steps per predecessor path."""
+    delta = velocities[None, :, None]
+    for step in history:
+        delta = delta + step[safe_prev, :]
+    return delta
 
 
 def track_reassigned_ridge(
@@ -261,7 +265,9 @@ def track_reassigned_ridge(
     Leftward global optimization uses 80 kHz/ms for durations >= 1.2 ms
     and 6 kHz/frame otherwise. Set left_normal_search=True to score each
     leftward state by its local normal maximum (experimental; increased
-    mean calibration error). Output points remain on the time grid.
+    mean calibration error with the original single-step estimate). The
+    tangent joins the candidate to its fourth predecessor, or the anchor
+    for the first three steps. Output points remain on the time grid.
     The default four-frame tracker enables reachable descending-ridge preference
     and bounded tail protection. Pass ridge_preference_config=None to reproduce
     the legacy baseline. Explicit non-four-frame lookahead retains its legacy
@@ -444,8 +450,8 @@ def track_reassigned_ridge(
 
         left_max_velocity = max(2, min(int(round(left_step / df)), rows - 1))
         velocities = np.arange(left_max_velocity + 1 if direction == -1 else max_velocity + 1)
-        peaks = (_left_normal_peaks(evidence, velocities, dt, df)
-                 if direction == -1 and left_normal_search else evidence[:, :, None])
+        use_normal = direction == -1 and left_normal_search
+        history = []
         score = np.full((rows, len(velocities)), -1e9)
         if prior_velocity is None:
             score[anchor_row, :] = 0.0
@@ -475,11 +481,25 @@ def track_reassigned_ridge(
                 break
 
             transitions = score[safe_prev, :] - transition_cost[None, :, :]
+            if use_normal:
+                # A different predecessor can imply a different secant. Score
+                # every transition before selecting the winning predecessor.
+                span = len(history) + 1
+                speeds = np.arange(span * left_max_velocity + 1) / span
+                peaks = _left_normal_peaks(evidence, speeds, dt, df, col)
+                delta = _left_displacements(velocities, safe_prev, history)
+                transitions += 2.5 * peaks[row_indices[:, None, None], delta]
             choices = np.argmax(transitions, axis=2)
+            if use_normal:
+                history = [np.broadcast_to(velocities, choices.shape)] + [
+                    step[safe_prev, choices] for step in history[:2]
+                ]
             best_transition = np.take_along_axis(
                 transitions, choices[..., None], axis=2
             )[..., 0]
-            new = best_transition + 2.5 * peaks[:, col, :] - gap_penalty
+            if not use_normal:
+                best_transition = best_transition + 2.5 * evidence[:, col, None]
+            new = best_transition - gap_penalty
             if (prior_velocity is not None
                     and depth * dt < prior_horizon_ms / 1000.0):
                 predicted_row = anchor_row - prior_velocity * depth
