@@ -225,3 +225,23 @@ def test_four_frame_right_lookahead_is_default_and_tracks_a_clean_sweep():
 
     with pytest.raises(ValueError, match="right_lookahead_frames"):
         track_reassigned_ridge(audio, sr, right_lookahead_frames=0, **options)
+
+
+def test_left_normal_is_vertical_for_flat_track_and_oblique_for_descent():
+    from bat_analysis.reassignment_tracking import _left_normal_peaks
+    evidence = np.zeros((5, 5))
+    evidence[3, 3] = 1
+    peaks = _left_normal_peaks(evidence, [0, 1], 0.0000625, 625.)
+    assert peaks[2, 2, 0] == 0
+    assert peaks[2, 2, 1] == pytest.approx(0.5)
+    assert peaks[3, 3, 1] == 1
+    assert peaks[2, 4, 1] == 0
+
+
+def test_left_normal_does_not_wrap_at_window_boundary():
+    from bat_analysis.reassignment_tracking import _left_normal_peaks
+    evidence = np.zeros((5, 5))
+    evidence[-1, :] = 1
+    peaks = _left_normal_peaks(evidence, [0, 3], 0.0000625, 625.)
+    assert not peaks[0].any()
+    assert peaks[-2, 2, 0] == 1

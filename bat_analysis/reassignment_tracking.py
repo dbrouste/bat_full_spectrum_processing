@@ -213,6 +213,26 @@ def _protected_descent_end(path, overrides, times, evidence, snr, *,
     return result
 
 
+def _left_normal_peaks(evidence, velocities, dt, df):
+    """Bilinear maxima within +/-0.625 kHz_eq of each candidate centre."""
+    from scipy.ndimage import map_coordinates
+
+    rows, cols = np.indices(evidence.shape, dtype=float)
+    peaks = np.empty((*evidence.shape, len(velocities)), dtype=float)
+    for k, velocity in enumerate(velocities):
+        # Tangent (-dt, velocity*df), in units of 0.5 ms and 5 kHz.
+        slope = velocity * df / dt * 0.0005 / 5000
+        dr = 625 / df / np.hypot(1, slope)
+        dc = 0.0000625 / dt * slope / np.hypot(1, slope)
+        peak = peaks[:, :, k]
+        peak[:] = evidence
+        for u in (-1, -0.5, 0.5, 1):
+            sample = map_coordinates(evidence, (rows + u*dr, cols + u*dc),
+                                     order=1, mode="constant", cval=0.0)
+            np.maximum(peak, sample, out=peak)
+    return peaks
+
+
 def track_reassigned_ridge(
     y, sr, *, time_mid, duration, seed_freq_hz=None,
     n_fft=None, hop=None, search_margin_ms=None,
@@ -228,7 +248,7 @@ def track_reassigned_ridge(
     tail_min_relative_db=-22.0, trim_echo_rebound=True, diagnostics=None,
     experimental_endpoints=False, experimental_left_snr_db=None,
     experimental_right_evidence_pct=None, right_lookahead_frames=4,
-    normal_edge_completion=None, endpoint_score_config=None,
+    normal_edge_completion=None, endpoint_score_config=None, left_normal_search=False,
     ridge_branch_diagnostics=False, ridge_preference_config="default",
 ):
     """Return absolute-time ridge [time_s, freq_hz, normalized amplitude].
@@ -238,7 +258,10 @@ def track_reassigned_ridge(
     Input time_mid and duration are in seconds. Setting right_lookahead_frames
     limits each rightward decision to that many frames, counting the candidate
     frame (four by default). Pass None for global rightward optimization.
-    The leftward anchor approach still uses the global optimization.
+    Leftward global optimization uses 80 kHz/ms for durations >= 1.2 ms
+    and 6 kHz/frame otherwise. Set left_normal_search=True to score each
+    leftward state by its local normal maximum (experimental; increased
+    mean calibration error). Output points remain on the time grid.
     The default four-frame tracker enables reachable descending-ridge preference
     and bounded tail protection. Pass ridge_preference_config=None to reproduce
     the legacy baseline. Explicit non-four-frame lookahead retains its legacy
@@ -421,6 +444,8 @@ def track_reassigned_ridge(
 
         left_max_velocity = max(2, min(int(round(left_step / df)), rows - 1))
         velocities = np.arange(left_max_velocity + 1 if direction == -1 else max_velocity + 1)
+        peaks = (_left_normal_peaks(evidence, velocities, dt, df)
+                 if direction == -1 and left_normal_search else evidence[:, :, None])
         score = np.full((rows, len(velocities)), -1e9)
         if prior_velocity is None:
             score[anchor_row, :] = 0.0
@@ -454,7 +479,7 @@ def track_reassigned_ridge(
             best_transition = np.take_along_axis(
                 transitions, choices[..., None], axis=2
             )[..., 0]
-            new = best_transition + 2.5 * evidence[:, col, None] - gap_penalty
+            new = best_transition + 2.5 * peaks[:, col, :] - gap_penalty
             if (prior_velocity is not None
                     and depth * dt < prior_horizon_ms / 1000.0):
                 predicted_row = anchor_row - prior_velocity * depth
