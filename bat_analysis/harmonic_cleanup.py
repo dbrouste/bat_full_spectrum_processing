@@ -38,6 +38,35 @@ def _supported(evidence, snr, cfg):
     return (evidence >= cfg.evidence_min) & (snr >= cfg.snr_min_db)
 
 
+def _deadline(parent_end, cfg):
+    # Allow one ULP when converting absolute timestamps to milliseconds.
+    return np.nextafter(parent_end + cfg.max_overrun_ms, np.inf)
+
+
+def _delayed_lock(t, delta, coherent, parent_end, cfg):
+    """Recover a contaminated H2 onset only for tails beyond the hard limit."""
+    if t[-1] <= _deadline(parent_end, cfg):
+        return None
+    valid = np.flatnonzero(coherent)
+    if not len(valid) or parent_end > t[valid[-1]] + cfg.overrun_ms:
+        return None
+    # Require one uninterrupted run up to the end of H1. A crossing or two
+    # fragments separated by unsupported samples must not establish a link.
+    gaps = (np.diff(valid) != 1) | (np.diff(t[valid]) > cfg.max_step_ms)
+    if gaps.any():
+        valid = valid[np.flatnonzero(gaps)[-1]+1:]
+    duration = 2 * cfg.lock_ms
+    first, last = valid[0], valid[-1]
+    if (len(valid) < 4 or t[first] > t[0] + duration
+            or t[last] < t[first] + duration):
+        return None
+    slope = np.polyfit(t[valid] - t[last], delta[valid], 1)[0]
+    if abs(slope) > cfg.slope_khz_ms:
+        return None
+    lock = int(np.searchsorted(t, t[first] + duration))
+    return lock, delta, coherent, float(slope), "delayed"
+
+
 def _match(child, parent, cfg):
     t, f, ev, snr = child
     x, y, e, s = parent
@@ -60,14 +89,14 @@ def _match(child, parent, cfg):
         window = slice(shared[0], j+1)
         if (np.max(np.diff(t[window])) > cfg.max_step_ms
                 or np.mean(coherent[window]) < .8):
-            return None
+            break
         # Don't let a single off-band entry point dictate the slope.
         valid = np.flatnonzero(coherent[:j+1])
         slope = np.polyfit(t[valid] - t[j], delta[valid], 1)[0]
         if abs(slope) > cfg.slope_khz_ms:
-            return None
-        return j, delta, coherent, float(slope)
-    return None
+            break
+        return j, delta, coherent, float(slope), "initial"
+    return _delayed_lock(t, delta, coherent, x[-1], cfg)
 
 
 def diagnose_h2(h2, parents, config=CleanupConfig()):
@@ -90,16 +119,14 @@ def diagnose_h2(h2, parents, config=CleanupConfig()):
     if len(matches) != 1:
         return dict(result, reason="ambiguous" if matches else "unmatched")
 
-    key, (parent, (lock, delta, coherent, slope)) = next(iter(matches.items()))
+    key, (parent, (lock, delta, coherent, slope, method)) = next(iter(matches.items()))
     end = float(parent[0, -1])
     overrun = float(t[-1] - end)
-    # Keep a sample exactly on the boundary, including one ULP of rounding
-    # from converting absolute timestamps to milliseconds.
-    limit = np.nextafter(end + config.max_overrun_ms, np.inf)
+    limit = _deadline(end, config)
     last_allowed = int(np.searchsorted(t, limit, side="right")) - 1
     weak = ~_supported(ev, snr, config)
     divergent = abs(delta) > config.tolerance_khz
-    result.update(parent_id=key, parent_end_ms=end, overrun_ms=overrun,
+    result.update(parent_id=key, parent_end_ms=end, overrun_ms=overrun, match_method=method,
                   lock_ms=float(t[lock]), initial_slope_gap_khz_ms=abs(slope),
                   time_ms=t.tolist(), weak=weak.tolist(),
                   error_khz=[float(abs(d)) if np.isfinite(d) else None for d in delta])

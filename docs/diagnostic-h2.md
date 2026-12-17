@@ -35,10 +35,22 @@ doit être nouveau.
 
 ## Interprétation
 
-Le diagnostic recherche un parent unique sur les premières 0,35 ms communes.
+Le diagnostic compare d'abord les premières 0,35 ms communes à chaque
+parent possible (`match_method = initial`).
 Il demande un support acoustique et un écart absolu entre H2/2 et H1
 d'au plus 3 kHz sur au moins 80 % des points. La pente de cet écart signé
 sur les points en accord doit rester entre −8 et +8 kHz/ms.
+
+Si le début de H2 ne permet pas cette association et que H2 dépasse la fin
+du parent de plus de 0,40 ms, le moteur recherche un accord plus tardif
+(`match_method = delayed`). Il exige au moins 0,70 ms d'accord continu
+(deux fois `lock_ms`), commençant dans les 0,70 premières ms de H2
+et se terminant à 0,20 ms ou moins de la fin de H1. Les deux tracés doivent
+respecter les seuils de support acoustique à chaque point. Les limites
+d'écart de fréquence et de pente restent les mêmes. Un intervalle de plus
+de 0,12 ms entre deux points interrompt l'accord.
+Si plusieurs parents conviennent, même par des méthodes différentes, le
+tracé reste intact.
 
 Une fois H1 identifiée sans ambiguïté, **H2 ne peut pas dépasser la fin de
 H1 de plus de 0,40 ms** (`max_overrun_ms`). Même si le signal reste fort,

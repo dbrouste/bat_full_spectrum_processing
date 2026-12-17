@@ -95,6 +95,60 @@ def test_hard_limit_keeps_last_observation_before_deadline(gap):
     assert diagnose_h2(child, {1: parent}, CleanupConfig(max_overrun_ms=.8))["action"] == "review"
 
 
+@pytest.fixture
+def delayed_tracks():
+    t = np.arange(57) * .05
+    child = np.column_stack((t, 140-12*t, np.ones(len(t)), np.full(len(t), 25.)))
+    parent = child[:37].copy()
+    parent[:, 1] /= 2
+    child[:9, 1] -= 12  # H2/2 is off by 6 kHz for the first 0.45 ms.
+    return parent, child
+
+
+def test_delayed_match_applies_hard_limit_to_original_points(delayed_tracks):
+    parent, child = delayed_tracks
+    cuts = {}
+    cleaned = clean_h2_tracks({212: parent, 213: child}, diagnostics=cuts)
+    assert cuts[213]["match_method"] == "delayed"
+    assert cuts[213]["parent_id"] == 212
+    assert cuts[213]["reason"] == "max_overrun"
+    np.testing.assert_array_equal(cleaned[212], parent)
+    np.testing.assert_array_equal(cleaned[213], child[:45])
+    assert cleaned[213][-1, 0] == pytest.approx(parent[-1, 0] + .4)
+
+
+@pytest.mark.parametrize("case", ["late", "short", "weak", "gap", "early_loss", "boundary"])
+def test_delayed_match_requires_continuous_support_and_overrun(delayed_tracks, case):
+    parent, child = delayed_tracks
+    if case == "late":
+        child[:18, 1] -= 12
+    elif case == "short":
+        parent = parent[:22]
+    elif case == "weak":
+        parent[25, 3] = 3
+    elif case == "gap":
+        child = np.delete(child, [24, 25], axis=0)
+    elif case == "early_loss":
+        child[32:, 2] = .1
+    elif case == "boundary":
+        child = child[:45]
+    report = diagnose_h2(child, {1: parent})
+    assert report["reason"] == "unmatched"
+    assert report["removed_ms"] == 0
+
+
+@pytest.mark.parametrize("other_method", ["initial", "delayed"])
+def test_delayed_match_does_not_override_ambiguity(delayed_tracks, other_method):
+    parent, child = delayed_tracks
+    other = parent.copy()
+    if other_method == "initial":
+        other[:9, 1] -= 6
+    assert diagnose_h2(child, {2: other})["match_method"] == other_method
+    report = diagnose_h2(child, {1: parent, 2: other})
+    assert report["reason"] == "ambiguous"
+    assert report["removed_ms"] == 0
+
+
 def test_cli_read_only(tmp_path):
     parent, child = tracks()
     child[20:24, 2] = .1
