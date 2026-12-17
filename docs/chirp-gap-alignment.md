@@ -9,6 +9,14 @@ at the actual ridge positions. Look for at least three successive frames below
 0.26 (the default dynamic program's break-even reward). Require five or six
 supported points on each side with median Evidence at least 0.4.
 
+For a gap to the left of the anchor, the track can turn upward before
+Evidence drops below the cutoff. Fit the left slope on the six-frame
+window with the highest summed Evidence, moving back by up to five frames.
+Ties select the earliest window. Apply the support checks to the selected
+window. If only five frames precede the gap, use all five. Keep the actual
+gap edges for the bridge slope, midpoint and replay limit. Gaps to the
+right of the anchor continue to use adjacent windows.
+
 Fit two local Theil–Sen lines and compare their predicted frequencies at the
 midpoint of the gap. Reject a bridge only if both slopes are negative, the
 absolute bridge slope is below half the shallower absolute slope, and the

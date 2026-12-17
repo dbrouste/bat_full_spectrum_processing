@@ -29,7 +29,15 @@ def trim_misaligned_bridges(curve, support, anchor_s, min_duration_s):
     for start, stop in runs:
         if stop - start < 3 or start < 5 or stop + 5 > len(curve):
             continue
-        left = slice(max(0, start - 6), start)
+        left_end = start
+        if start >= 6 and anchor_s >= curve[stop, 0]:
+            # A false bridge can pull the last supported points upward.
+            # Move only the slope fit, keeping the actual gap edges fixed.
+            left_end = max(
+                range(max(6, start - 5), start + 1),
+                key=lambda end: np.sum(support[end - 6:end]),
+            )
+        left = slice(max(0, left_end - 6), left_end)
         right = slice(stop, stop + 6)
         if any(weak[s].any() or np.median(support[s]) < 0.4 for s in (left, right)):
             continue

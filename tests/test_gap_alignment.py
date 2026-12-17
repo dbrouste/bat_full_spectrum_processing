@@ -56,6 +56,37 @@ def test_conservative_guards(case):
     np.testing.assert_array_equal(result, points)
 
 
+def test_left_fit_avoids_rebound_without_moving_gap_edges():
+    # A steep descent turns up four frames before support falls below 0.26.
+    t = np.arange(30) * .0001
+    f = np.full(len(t), 124000.)
+    f[:7] = 130000 - 2000 * np.arange(7)
+    f[7:11] = 118000 + 1500 * np.arange(1, 5)
+    f[20:] -= 2000 * np.arange(10)
+    evidence = np.ones(len(t))
+    evidence[0] = .6
+    evidence[7:11] = .45
+    evidence[11:20] = .1
+    points = np.column_stack((t, f, evidence))
+
+    result, cuts = trim_misaligned_bridges(points, evidence, t[25], .0005)
+    np.testing.assert_array_equal(result, points[20:])
+    assert len(cuts) == 1
+    assert cuts[0]["gap_s"] == pytest.approx([t[10], t[20]])
+    assert cuts[0]["slopes_khz_ms"] == pytest.approx([-20., -20.])
+
+    # The same gap to the right of the anchor still uses adjacent frames.
+    result, cuts = trim_misaligned_bridges(points, evidence, t[3], .0005)
+    assert not cuts
+    np.testing.assert_array_equal(result, points)
+
+    # If the rebound has stronger support, keep the rising flank.
+    evidence[7:11] = 1.5
+    result, cuts = trim_misaligned_bridges(points, evidence, t[25], .0005)
+    assert not cuts
+    np.testing.assert_array_equal(result, points)
+
+
 def test_tracker_replays_left_side_without_crossing_gap(monkeypatch):
     sr = 384000
     times = .001 + np.arange(30) * 28 / sr
