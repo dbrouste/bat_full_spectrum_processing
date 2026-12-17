@@ -272,6 +272,42 @@ def _left_displacements(velocities, safe_prev, history):
     return delta
 
 
+def _choose_left_power(original, alternatives, power, df, dt, radius, diagnostics):
+    """Compare time-ordered DP paths ending just before the same anchor."""
+    def integrated_power(path):
+        cols, rows = np.asarray(path).T
+        if radius == 0:
+            return float(power[rows, cols].sum()) * dt
+        total = 0.0
+        for step in (-1, 0, 1):
+            bins = rows + step
+            valid = (bins >= 0) & (bins < power.shape[0])
+            total += float(power[bins[valid], cols[valid]].sum())
+        return total * dt
+
+    winner = original
+    initial = best = integrated_power(original)
+    forks = 0
+    for candidate in alternatives:
+        # Compare the first three frames at equal times, always against
+        # the original DP winner. A simple truncation is not a fork.
+        offset = len(original) - len(candidate)
+        if len(candidate) < 3 or any(
+            abs(candidate[i][1] - original[offset + i][1]) * df < 3000
+            for i in range(3)
+        ):
+            continue
+        forks += 1
+        value = integrated_power(candidate)
+        if value > best:
+            winner, best = candidate, value
+    if diagnostics is not None:
+        diagnostics.setdefault("left_power", []).append(dict(
+            radius=radius, forks=forks, changed=winner is not original,
+            before=initial, after=best, n_before=len(original), n_after=len(winner)))
+    return winner
+
+
 def track_reassigned_ridge(
     y, sr, *, time_mid, duration, seed_freq_hz=None,
     n_fft=None, hop=None, search_margin_ms=None,
@@ -289,7 +325,7 @@ def track_reassigned_ridge(
     experimental_right_evidence_pct=None, right_lookahead_frames=4,
     normal_edge_completion=None, endpoint_score_config="default", left_normal_search=False,
     ridge_branch_diagnostics=False, ridge_preference_config="default",
-    check_gap_alignment=True,
+    check_gap_alignment=True, left_power_radius=0,
 ):
     """Return absolute-time ridge [time_s, freq_hz, normalized amplitude].
 
@@ -316,6 +352,10 @@ def track_reassigned_ridge(
     both tracking modes. Pass endpoint_score_config=None to skip scoring,
     or an explicit profile such as V1_D04_CONFIG or V0_REVIEW_CONFIG.
     The proposal in endpoint_stop_score_v0 never trims the returned curve.
+
+    Leftward forks are ranked by cumulative reassigned power at the DP bin
+    (left_power_radius=0). Use 1 to include both adjacent bins, or None to
+    keep the original DP winner. See docs/left-power.md.
 
     Set check_gap_alignment=False to keep the original DP bridges across
     low-Evidence intervals between offset FM fragments.
@@ -358,6 +398,12 @@ def track_reassigned_ridge(
         or right_lookahead_frames < 1
     ):
         raise ValueError("right_lookahead_frames must be a positive integer or None")
+    if left_power_radius is not None and (
+        isinstance(left_power_radius, (bool, np.bool_))
+        or not isinstance(left_power_radius, (int, np.integer))
+        or left_power_radius not in (0, 1)
+    ):
+        raise ValueError("left_power_radius must be 0, 1 or None")
     if ridge_preference_config == "default":
         ridge_preference_config = (default_ridge_preference_config()
                                    if right_lookahead_frames == 4 else None)
@@ -366,6 +412,7 @@ def track_reassigned_ridge(
     if diagnostics is not None:
         # A reused diagnostics dict must not retain a previous proposal on failure.
         diagnostics.pop("endpoint_stop_score_v0", None)
+        diagnostics.pop("left_power", None)
         diagnostics["ridge_preference_config"] = (
             dict(ridge_preference_config) if ridge_preference_config is not None else None)
     if search_margin_ms is None:
@@ -512,6 +559,8 @@ def track_reassigned_ridge(
             velocities[:, None] - velocities[None, :]
         ) ** 2
         backtrace = []
+        compare_left = direction == -1 and left_power_radius is not None
+        endpoints = []
         best_score = -1e9
         best_depth = 0
         best_row = anchor_row
@@ -560,18 +609,33 @@ def track_reassigned_ridge(
                 best_depth = depth
                 best_row = int(row)
                 best_velocity = int(vel)
+                if compare_left:
+                    endpoints.append((depth, best_row, best_velocity))
 
         if best_depth == 0:
             return []
-        row, vel = best_row, best_velocity
-        path = []
-        for depth in range(best_depth, 0, -1):
-            path.append((anchor_col + direction * depth, row))
-            previous_rows, previous_vel = backtrace[depth - 1]
-            row, vel = int(previous_rows[row, vel]), int(previous_vel[row, vel])
-            if row < 0:
-                break
-        return path
+
+        def trace(length, row, vel):
+            path = []
+            for step in range(length, 0, -1):
+                path.append((anchor_col + direction * step, row))
+                previous_rows, previous_vel = backtrace[step - 1]
+                row, vel = int(previous_rows[row, vel]), int(previous_vel[row, vel])
+                if row < 0:
+                    break
+            return path
+
+        original = trace(best_depth, best_row, best_velocity)
+        if not compare_left:
+            return original
+        # Each previous record was optimal at a shorter search horizon.
+        # Skip coincident onsets before reconstructing the whole path.
+        alternatives = (
+            trace(length, row, vel) for length, row, vel in endpoints[:-1]
+            if length >= 3 and abs(row - original[-length][1]) * df >= 3000
+        )
+        return _choose_left_power(original, alternatives, reassigned, df, dt,
+                                  left_power_radius, diagnostics)
 
     branch_events = []
     observe_branches = bool(ridge_branch_diagnostics and diagnostics is not None)
