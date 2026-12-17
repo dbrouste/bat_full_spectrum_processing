@@ -326,7 +326,7 @@ def track_reassigned_ridge(
     normal_edge_completion=None, endpoint_score_config="default", left_normal_search=False,
     ridge_branch_diagnostics=False, ridge_preference_config="default",
     check_gap_alignment=True, left_power_radius=0, left_gap_radius_khz=None,
-    cone_khz_per_ms=20.0,
+    cone_khz_per_ms=20.0, left_fragment_min_db=-35.0,
 ):
     """Return absolute-time ridge [time_s, freq_hz, normalized amplitude].
 
@@ -363,7 +363,9 @@ def track_reassigned_ridge(
     Set cone_khz_per_ms=None to disable the cone. In that mode a positive
     left_gap_radius_khz enables fixed-width leftward replay instead.
 
-    To disable both gap checks set check_gap_alignment=False and
+    For left gaps longer than max_gap_frames, reject fragments with a
+    relative STFT peak below left_fragment_min_db. Set it to None to keep
+    only the geometric checks. To disable all gap checks set check_gap_alignment=False and
     cone_khz_per_ms=None with left_gap_radius_khz unset.
 
     Detector time bounds often cover only the most energetic part of a full
@@ -410,6 +412,13 @@ def track_reassigned_ridge(
         or left_power_radius not in (0, 1)
     ):
         raise ValueError("left_power_radius must be 0, 1 or None")
+    if left_fragment_min_db is not None:
+        if (isinstance(left_fragment_min_db, (bool, np.bool_))
+                or not np.isfinite(left_fragment_min_db) or left_fragment_min_db > 0):
+            raise ValueError("left_fragment_min_db must be finite and nonpositive or None")
+        if (isinstance(max_gap_frames, (bool, np.bool_))
+                or not isinstance(max_gap_frames, (int, np.integer)) or max_gap_frames < 0):
+            raise ValueError("max_gap_frames must be a nonnegative integer")
     if ridge_preference_config == "default":
         ridge_preference_config = (default_ridge_preference_config()
                                    if right_lookahead_frames == 4 else None)
@@ -911,6 +920,7 @@ def track_reassigned_ridge(
         )(curve[:, [1, 0]])
         retained, cuts = trim_misaligned_bridges(
             curve, support, t[anchor_col], minimum_duration,
+            max_gap_frames=max_gap_frames, left_fragment_min_db=left_fragment_min_db,
         )
         if cuts:
             original_path = path

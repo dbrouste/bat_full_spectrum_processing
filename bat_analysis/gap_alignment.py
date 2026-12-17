@@ -1,4 +1,4 @@
-"""Reject unsupported flat bridges between offset descending FM fragments."""
+"""Check ridge continuity across gaps in tuned Evidence."""
 import numpy as np
 
 
@@ -57,12 +57,13 @@ def _project(points, midpoint_ms):
     return slope, prediction, np.median(np.abs(offsets - prediction))
 
 
-def trim_misaligned_bridges(curve, support, anchor_s, min_duration_s):
+def trim_misaligned_bridges(curve, support, anchor_s, min_duration_s, *,
+                            max_gap_frames=3, left_fragment_min_db=-35.0):
     """Keep the anchor component. Input columns are seconds, Hz, amplitude.
 
     The Evidence cutoff is the default DP break-even reward (0.65 / 2.5).
-    A weak run alone is insufficient. Both flanks must descend coherently
-    and project to incompatible positions across an abnormally flat gap.
+    Check flat bridges geometrically in both directions. On the left only,
+    also compare peak amplitudes across longer gaps, even for aligned ridges.
     """
     events = []
     if len(curve) < 13 or not curve[0, 0] <= anchor_s <= curve[-1, 0]:
@@ -109,6 +110,25 @@ def trim_misaligned_bridges(curve, support, anchor_s, min_duration_s):
                            offset_khz=float(fb - fa), tolerance_khz=float(tolerance)))
         if anchor_s <= t0:
             break
-    if not events or hi - lo < 5 or curve[hi - 1, 0] - curve[lo, 0] < min_duration_s:
-        return curve, []
-    return curve[lo:hi], events
+    if hi - lo < 5 or curve[hi - 1, 0] - curve[lo, 0] < min_duration_s:
+        lo, hi, events = 0, len(curve), []
+
+    if left_fragment_min_db is not None:
+        # Scan from the anchor outward. Compare the peaks on the original
+        # path, excluding the gap itself. Column 2 is sqrt(normalized power).
+        for start, stop in runs[::-1]:
+            if start == 0 or stop - start <= max_gap_frames or stop <= lo:
+                continue
+            if stop >= len(curve) or curve[stop, 0] > anchor_s:
+                continue
+            if hi - stop < 5 or curve[hi - 1, 0] - curve[stop, 0] < min_duration_s:
+                continue
+            left_peak = max(1e-15, float(curve[:start, 2].max()))
+            main_peak = max(1e-15, float(curve[stop:, 2].max()))
+            relative_db = 20 * np.log10(left_peak / main_peak)
+            if relative_db < left_fragment_min_db:
+                lo = int(stop)
+                events.append(dict(gap_s=[float(curve[start - 1, 0]), float(curve[stop, 0])],
+                                   gap_frames=int(stop - start), relative_db=float(relative_db)))
+                break
+    return (curve[lo:hi] if events else curve), events

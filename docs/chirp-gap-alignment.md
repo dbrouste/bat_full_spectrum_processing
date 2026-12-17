@@ -34,12 +34,33 @@ from the same anchor up to the gap midpoint. This lets the optimizer recover
 onset points diverted by the discarded path. Preserve the existing right path
 up to any right cut. Bound edge completion to prevent reconnection. The
 discarded segment does not create another detection. The `gap_alignment`
-diagnostic lists rejected gaps, fitted slopes, offsets and margins.
+diagnostic lists rejected gaps, with slopes, offsets and margins for geometric cuts.
+
+## Faint fragments before a gap
+
+An aligned fragment can still be separated from the main sweep by a long
+dropout. With `check_gap_alignment=True`, scan left from the anchor after
+the geometric check. For an internal run of more than `max_gap_frames=3`
+consecutive frames below 0.26 Evidence, compare the peak STFT amplitudes
+on the original ridge before and after the gap, excluding the gap itself.
+Use the closest qualifying gap whose removal leaves at least five points
+and meets the minimum duration.
+
+    relative_db = 20 * log10(left_peak / main_peak)
+
+Replay the left side if this value is strictly below `left_fragment_min_db=-35`.
+The cut diagnostic includes `gap_frames` and `relative_db`. Pass
+`left_fragment_min_db=None` to restore the behavior of 673362b.
+
+On the frozen D03 development cohort, the filter changed six of 4,693
+tracked candidates. All six lacked a matched manual reference. The 603
+tracked manual matches were identical, so this comparison cannot establish
+an accuracy gain. The threshold was chosen from an observed failure case.
 
 ## Bidirectional search cone
 
 The tracker uses `cone_khz_per_ms=20` by default in both directions.
-Pass `cone_khz_per_ms=None` to restore the behavior of a2e9d6a.
+Pass `cone_khz_per_ms=None, left_fragment_min_db=None` to restore the behavior of a2e9d6a.
 For the fixed-width left-only experiment, also set `left_gap_radius_khz=3`.
 
 Use the last five supported points to estimate a least-squares slope.
