@@ -3,7 +3,8 @@ import json
 import numpy as np
 import pytest
 
-from bat_analysis.harmonic_cleanup import diagnose_h2
+from bat_analysis.harmonic_cleanup import clean_h2_tracks, diagnose_h2
+from bat_analysis import reassignment_tracking
 from benchmark.harmonic_cleanup import main
 
 
@@ -87,3 +88,46 @@ def test_refuse_sparse_or_unordered_input():
         diagnose_h2(child[:, :2], {1: parent})
     with pytest.raises(ValueError):
         diagnose_h2(child[::-1], {1: parent})
+
+
+def test_batch_uses_original_tracks_and_requires_unique_parent():
+    parent, child = tracks()
+    child[20:24, 2] = .1
+    before = child.copy()
+    later = parent.copy()
+    later[:, 0] += 5
+    candidates = {2: child, 3: later, 1: parent}
+    out = clean_h2_tracks(candidates)
+    np.testing.assert_array_equal(child, before)
+    np.testing.assert_array_equal(out[2], before[:20])
+    np.testing.assert_array_equal(out[1], parent)
+    np.testing.assert_array_equal(out[3], later)
+    candidates[4] = parent.copy()
+    np.testing.assert_array_equal(clean_h2_tracks(candidates)[2], before)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_grouped_tracking_cleans_by_default_and_preserves_amplitude(monkeypatch, enabled):
+    parent, child = tracks()
+    child[20:24, 3] = 3
+
+    def track(y, sr, candidate, *, diagnostics, **kwargs):
+        if candidate is None:
+            return None
+        t, f, ev, snr = candidate.T
+        diagnostics.update(ridge_evidence=ev.tolist(), ridge_snr_db=snr.tolist())
+        return np.column_stack((t/1000, f*1000, np.full(len(t), .41)))
+
+    monkeypatch.setattr(reassignment_tracking, "track_reassigned_candidate", track)
+    options = {} if enabled else {"cleanup_h2": False}
+    result = reassignment_tracking.track_and_group_candidates(
+        None, 384000, [parent, None, child], **options)
+    assert result["untracked_candidate_indices"] == [1]
+    group, = result["groups"]
+    ridge = group.ridges[group.stitched_sources.index((2,))]
+    n = 20 if enabled else len(child)
+    np.testing.assert_array_equal(ridge[:, 0], child[:n, 0]/1000)
+    np.testing.assert_allclose(ridge[:, 2], .41)
+    detail = result["tracking_diagnostics"][2]
+    assert len(detail["ridge_snr_db"]) == len(detail["ridge_evidence"]) == n
+    assert ("h2_cleanup" in detail) == enabled

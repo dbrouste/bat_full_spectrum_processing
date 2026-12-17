@@ -1,4 +1,4 @@
-"""Read-only H2 endpoint proposals for dense, automatic tracks of one WAV.
+"""H2 endpoint cleanup for dense, automatic tracks of one WAV.
 
 Each row contains absolute time (ms), frequency (kHz), tuned evidence, SNR (dB).
 Use after tracking and before simplification. No annotation is written.
@@ -130,3 +130,35 @@ def diagnose_h2(h2, parents, config=CleanupConfig()):
     if overrun > config.overrun_ms:
         return dict(result, action="review", reason="unconfirmed_overrun")
     return dict(result, reason="no_confirmed_break")
+
+
+def clean_h2_tracks(tracks, *, config=CleanupConfig(), diagnostics=None):
+    """Return automatic tracks with confirmed H2 tails removed, keyed by ID.
+
+    Supply only newly tracked candidates, never manual or edited annotations.
+    All comparisons use the original dense samples. The input is not mutated.
+    Optionally collect the decision for each shortened track in diagnostics.
+    """
+    original = {key: _track(points).T for key, points in tracks.items()}
+    cleaned = original.copy()
+    # Sweep the time axis. Consider both directions, including parents that
+    # start a little later than the putative H2. Never compare separate calls.
+    neighbours = {key: {} for key in original}
+    active = {}
+    for key in sorted(original, key=lambda k: original[k][0, 0]):
+        track = original[key]
+        start = track[0, 0]
+        active = {k: p for k, p in active.items() if p[-1, 0] >= start}
+        for other, parent in active.items():
+            neighbours[key][other] = parent
+            neighbours[other][key] = track
+        active[key] = track
+    for key, parents in neighbours.items():
+        if not parents:
+            continue
+        report = diagnose_h2(original[key], parents, config)
+        if report["action"] == "propose_trim":
+            cleaned[key] = original[key][:report["proposed_index"]+1].copy()
+            if diagnostics is not None:
+                diagnostics[key] = report
+    return cleaned

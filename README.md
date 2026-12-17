@@ -234,6 +234,10 @@ Compared with the historical implementation, the current pipeline can use detect
 
 This is particularly useful when fundamentals, harmonics, or simultaneous calls are present.
 
+Grouped tracking applies [H2 endpoint cleanup](docs/diagnostic-h2.md) by default
+before stitching. Set `cleanup_h2=False` in `track_and_group_candidates` for
+comparisons with the original dense tracks.
+
 The modelling code also uses an adaptive tracking step bounded between 40 and 60 microseconds. Longer and low-frequency calls can therefore be followed with fewer iterations while short/steep calls keep the finer historical step.
 
 For Flattop reassignment, detector-provided time bounds receive **1.5 ms

@@ -435,6 +435,8 @@ def track_reassigned_ridge(
         diagnostics.pop("cone_search", None)
         diagnostics.pop("left_gap_search", None)
         diagnostics.pop("endpoint_stop_score_v0", None)
+        diagnostics.pop("ridge_snr_db", None)
+        diagnostics.pop("ridge_evidence", None)
         diagnostics.pop("left_power", None)
         diagnostics["ridge_preference_config"] = (
             dict(ridge_preference_config) if ridge_preference_config is not None else None)
@@ -1177,6 +1179,11 @@ def track_reassigned_ridge(
             (freqs, t), evidence, bounds_error=False, fill_value=0.0,
         )
         diagnostics["ridge_evidence"] = sample_evidence(curve[:, [1, 0]]).tolist()
+        # Sample the final positions, independently of optional endpoint scoring.
+        sample_snr = RegularGridInterpolator(
+            (freqs, t), snr, bounds_error=False, fill_value=0.0,
+        )
+        diagnostics["ridge_snr_db"] = sample_snr(curve[:, [1, 0]]).tolist()
     if diagnostics is not None and endpoint_score_config is not None:
         diagnostics["endpoint_stop_score_v0"]["current_time_s"] = (
             None if curve is None else float(curve[-1, 0])
@@ -1220,6 +1227,7 @@ def track_reassigned_candidate(y, sr, candidate: dict, *, use_broad_seed=True,
 
 def track_and_group_candidates(
     y, sr, candidates=None, *, tracking_kwargs=None, grouping_kwargs=None,
+    cleanup_h2=True,
 ):
     """Track Adaptive V4 candidates and group their overlapping trajectories.
 
@@ -1230,6 +1238,7 @@ def track_and_group_candidates(
 
     If candidates is None, the stable Adaptive V4 candidate detector is used.
     None of the annotated/manual tracks is required.
+    Confirmed H2 tails are removed before grouping unless cleanup_h2=False.
     """
     from .chirp_union import group_overlapping_chirps
     if candidates is None:
@@ -1255,6 +1264,30 @@ def track_and_group_candidates(
         else:
             successes.append(curve)
             indices.append(index)
+    if cleanup_h2 and len(successes) >= 2:
+        from .harmonic_cleanup import clean_h2_tracks
+        tracks = {}
+        for index, curve in zip(indices, successes):
+            detail = diagnostics[index]
+            if len(curve) >= 3 and "ridge_evidence" in detail and "ridge_snr_db" in detail:
+                tracks[index] = np.column_stack((
+                    curve[:, 0]*1000, curve[:, 1]/1000,
+                    detail["ridge_evidence"], detail["ridge_snr_db"],
+                ))
+        cuts = {}
+        cleaned = clean_h2_tracks(tracks, diagnostics=cuts)
+        for pos, index in enumerate(indices):
+            if index not in cuts:
+                continue
+            n = len(cleaned[index])
+            successes[pos] = successes[pos][:n].copy()
+            detail = diagnostics[index]
+            detail["h2_cleanup"] = cuts[index]
+            detail["final_points"] = n
+            for field in ("ridge_evidence", "ridge_snr_db"):
+                detail[field] = detail[field][:n]
+            if "endpoint_stop_score_v0" in detail:
+                detail["endpoint_stop_score_v0"]["current_time_s"] = float(successes[pos][-1, 0])
     return {
         "groups": group_overlapping_chirps(
             successes, source_ids=indices, **groups_kwargs

@@ -1,8 +1,20 @@
-# Diagnostic de fin de H2
+# Nettoyage automatique de fin de H2
 
-Le module `bat_analysis.harmonic_cleanup` travaille sur des trajectoires
-automatiques d'un seul WAV avant simplification. Il ne modifie ni le suivi
-ni les annotations. L'opérateur sélectionne une H2 présumée. Les autres
+Le suivi groupé `track_and_group_candidates` coupe par défaut les fins de H2
+confirmées avant de regrouper les fragments. Bat Acoustic Analyser utilise
+la même fonction `clean_h2_tracks` sur les nouveaux tracés automatiques d'un WAV.
+Le traitement compare les trajectoires denses d'origine puis raccourcit
+uniquement les H2 retenues. Les suivis individuels ne disposent pas du contexte
+des autres candidats. Pour comparer avec l'ancien comportement, passer
+`cleanup_h2=False` au suivi groupé.
+
+Ne pas inclure d'annotations manuelles dans les candidats. Une descente
+prématurée de H1 peut faire apparaître une divergence sur une H2 correcte.
+
+## Diagnostic en lecture seule
+
+La commande `benchmark.harmonic_cleanup` permet d'inspecter les décisions
+sans modifier les données. L'opérateur sélectionne une H2 présumée. Les autres
 trajectoires fournies constituent les parents possibles.
 
 Depuis la racine du dépôt, exécuter par exemple
