@@ -325,7 +325,8 @@ def track_reassigned_ridge(
     experimental_right_evidence_pct=None, right_lookahead_frames=4,
     normal_edge_completion=None, endpoint_score_config="default", left_normal_search=False,
     ridge_branch_diagnostics=False, ridge_preference_config="default",
-    check_gap_alignment=True, left_power_radius=0,
+    check_gap_alignment=True, left_power_radius=0, left_gap_radius_khz=None,
+    cone_khz_per_ms=20.0,
 ):
     """Return absolute-time ridge [time_s, freq_hz, normalized amplitude].
 
@@ -357,8 +358,13 @@ def track_reassigned_ridge(
     (left_power_radius=0). Use 1 to include both adjacent bins, or None to
     keep the original DP winner. See docs/left-power.md.
 
-    Set check_gap_alignment=False to keep the original DP bridges across
-    low-Evidence intervals between offset FM fragments.
+    Gaps and edge searches use a cone in both directions based on five
+    supported points. Its half-width grows by 20 kHz/ms by default.
+    Set cone_khz_per_ms=None to disable the cone. In that mode a positive
+    left_gap_radius_khz enables fixed-width leftward replay instead.
+
+    To disable both gap checks set check_gap_alignment=False and
+    cone_khz_per_ms=None with left_gap_radius_khz unset.
 
     Detector time bounds often cover only the most energetic part of a full
     FM sweep. A bounded candidate gets 1.5 ms of search margin per side, rising
@@ -409,8 +415,16 @@ def track_reassigned_ridge(
                                    if right_lookahead_frames == 4 else None)
     if ridge_preference_config is not None and not isinstance(ridge_preference_config, dict):
         raise ValueError("ridge_preference_config must be 'default', None or a dict")
+    if cone_khz_per_ms is not None and (
+        isinstance(cone_khz_per_ms, (bool, np.bool_))
+        or not np.isfinite(cone_khz_per_ms) or cone_khz_per_ms <= 0
+        or left_gap_radius_khz is not None
+    ):
+        raise ValueError("cone_khz_per_ms must be positive and excludes left_gap_radius_khz")
     if diagnostics is not None:
         # A reused diagnostics dict must not retain a previous proposal on failure.
+        diagnostics.pop("cone_search", None)
+        diagnostics.pop("left_gap_search", None)
         diagnostics.pop("endpoint_stop_score_v0", None)
         diagnostics.pop("left_power", None)
         diagnostics["ridge_preference_config"] = (
@@ -524,7 +538,12 @@ def track_reassigned_ridge(
     velocities = np.arange(max_velocity + 1)
     rows, columns = evidence.shape
 
-    def follow(direction, prior_velocity=None, min_col=0):
+    if left_gap_radius_khz is not None and (
+        not np.isfinite(left_gap_radius_khz) or left_gap_radius_khz <= 0
+    ):
+        raise ValueError("left_gap_radius_khz must be positive or None")
+
+    def follow(direction, prior_velocity=None, min_col=0, limits=None, max_col=None):
         """Exact vectorized DP over frequency-bin and slope-bin states.
 
         Precompute the admissible predecessor frequencies for every
@@ -568,7 +587,7 @@ def track_reassigned_ridge(
 
         for depth in range(1, columns):
             col = anchor_col + direction * depth
-            if col < min_col or col >= columns:
+            if col < min_col or col >= columns or (max_col is not None and col > max_col):
                 break
 
             transitions = score[safe_prev, :] - transition_cost[None, :, :]
@@ -598,6 +617,11 @@ def track_reassigned_ridge(
                     row_indices[:, None] - predicted_row
                 ) ** 2
             new[~admissible] = -1e9
+            if limits is not None and col in limits:
+                center, radius = limits[col]
+                new[np.abs(freqs - center) > radius] = -np.inf
+                if np.max(new) < -1e8:
+                    break
             previous_velocities = np.where(
                 admissible, choices, -1
             ).astype(np.int16)
@@ -846,7 +870,7 @@ def track_reassigned_ridge(
             diagnostics.update({"model_success": False, "stop_reason": "too_short"})
         return None
 
-    def sample(track):
+    def sample(track, cone_limits=None):
         sample_cols, sample_rows = np.asarray(track).T
         # The reassigned image is already concentrated around the ridge.
         # Refine the FFT-cell centre with its original (unsmoothed) power in a
@@ -858,6 +882,9 @@ def track_reassigned_ridge(
                 if left_normal_search and ci < anchor_col:
                     continue
                 neighbors = np.arange(max(0, ri - 3), min(rows, ri + 4))
+                if cone_limits is not None and ci in cone_limits:
+                    center, width = cone_limits[ci]
+                    neighbors = neighbors[abs(freqs[neighbors] - center) <= width]
                 weights = np.maximum(0.0, reassigned[neighbors, ci]) * np.exp(
                     -0.5 * ((neighbors - ri) / 2.25) ** 2
                 )
@@ -906,6 +933,67 @@ def track_reassigned_ridge(
                 curve = retained
                 path = [point for point, row in zip(original_path, original_curve)
                         if retained[0, 0] <= row[0] <= retained[-1, 0]]
+    replay_left = None
+    completion_options = {}
+    if left_gap_radius_khz is not None or cone_khz_per_ms is not None:
+        from .gap_alignment import gap_cones, left_gap_predictions
+        support_at = RegularGridInterpolator(
+            (freqs, t), evidence, bounds_error=False, fill_value=0.0,
+        )
+        support = support_at(curve[:, [1, 0]])
+        pivot = path.index((anchor_col, anchor_row))
+    if cone_khz_per_ms is not None:
+        completion_options = dict(cone_khz_per_ms=cone_khz_per_ms, support_at=support_at)
+        searches = []
+        for direction in (-1, 1):
+            limits = {}
+            for indices, centers, widths in gap_cones(
+                    curve, support, pivot, direction, cone_khz_per_ms):
+                cols = [path[i][0] for i in indices]
+                limits.update(zip(cols, zip(centers, widths)))
+                searches.append(dict(direction=direction, times_s=t[cols].tolist(),
+                                     center_hz=centers.tolist(), radius_hz=widths.tolist()))
+            if not limits or not any(
+                max(abs(freqs[row] - limits[c][0]), abs(point[1] - limits[c][0])) > limits[c][1]
+                for (c, row), point in zip(path, curve) if c in limits
+            ):
+                continue
+            cone_limits = limits.copy()
+            # Keep the reliable segment that defined the cone fixed.
+            near = min(limits, key=lambda c: abs(c - anchor_col))
+            for c, row in path:
+                if 0 < direction * (c - anchor_col) < abs(near - anchor_col):
+                    limits[c] = (freqs[row], 0.)
+            if direction < 0:
+                constrained = follow(-1, min_col=np.searchsorted(t, lower), limits=limits)
+                replay_left = sample(constrained + [path[pivot]], cone_limits)[:-1]
+            else:
+                trial = follow(1, prior_velocity, limits=limits, max_col=path[-1][0])[::-1]
+                if not trial or trial[-1][0] < near - 1:
+                    trial = [point for point in path[pivot+1:] if point[0] < near]
+                if (trial and len(trial) + pivot + 1 >= minimum_points
+                        and t[trial[-1][0]] - t[path[0][0]] >= minimum_duration):
+                    right = trial
+                    path = path[:pivot + 1] + right
+                    curve = sample(path, cone_limits)
+                    if right[-1][0] < max(limits):
+                        upper = t[right[-1][0]]
+        if diagnostics is not None:
+            diagnostics["cone_search"] = searches
+    elif left_gap_radius_khz is not None:
+        limits = {}
+        searches = []
+        for indices, predicted, slope in left_gap_predictions(curve, support, pivot):
+            cols = [path[i][0] for i in indices]
+            limits.update((c, (f, left_gap_radius_khz * 1000)) for c, f in zip(cols, predicted))
+            searches.append(dict(start_s=float(t[cols[0]]), end_s=float(t[cols[-1]]),
+                                 slope_khz_ms=float(slope * 1e-6)))
+        if any(c in limits and abs(freqs[row] - limits[c][0]) > limits[c][1]
+               for c, row in path):
+            constrained = follow(-1, min_col=np.searchsorted(t, lower), limits=limits)
+            replay_left = sample(constrained + [path[pivot]])[:-1]
+        if diagnostics is not None:
+            diagnostics["left_gap_search"] = searches
     if diagnostics is not None:
         diagnostics["gap_alignment"] = cuts
     last_col = right[-1][0] if right else anchor_col
@@ -934,6 +1022,7 @@ def track_reassigned_ridge(
             stft_power=regular,
             min_snr_db=0.0 if experimental_endpoints else extension_min_snr_db,
             max_weak_frames=4 if experimental_endpoints else 2,
+            **completion_options,
         )
     elif complete_ends:
         from .ridge_completion import extend_ridge_edges
@@ -945,8 +1034,9 @@ def track_reassigned_ridge(
             min_snr_db=0.0 if experimental_endpoints else extension_min_snr_db,
             max_weak_frames=4 if experimental_endpoints else 2,
             return_diagnostics=True,
+            **completion_options,
         )
-    if cuts and complete_ends:
+    if (cuts or np.isfinite(upper)) and complete_ends:
         # Completion must not reconnect a rejected fragment.
         keep = (curve[:, 0] >= lower) & (curve[:, 0] <= upper)
         completion_diag["left_points"] -= int(np.sum(curve[:, 0] < lower))
@@ -1016,6 +1106,15 @@ def track_reassigned_ridge(
             min_points=3 if duration < 0.0012 else 4,
             min_duration_s=minimum_duration,
         )
+    # The tail filters use whole-track statistics and relative indices.
+    # Apply the new left path only after they have decided the original end.
+    if replay_left is not None and curve is not None:
+        suffix = curve[curve[:, 0] >= t[anchor_col]]
+        if len(suffix) and suffix[0, 0] == t[anchor_col]:
+            proposed = np.concatenate((replay_left, suffix))
+            if (len(proposed) >= minimum_points and
+                    proposed[-1, 0] - proposed[0, 0] >= minimum_duration):
+                curve = proposed
     if diagnostics is not None:
         _profile_end = time.perf_counter()
         diagnostics["timings_ms"] = {

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from bat_analysis.gap_alignment import trim_misaligned_bridges
+from bat_analysis.gap_alignment import left_gap_predictions, trim_misaligned_bridges
 from bat_analysis import reassignment_tracking as tracker
 
 
@@ -13,6 +13,42 @@ def fragments():
     support = np.ones(len(t))
     support[8:15] = 0.1
     return np.column_stack((t, f, support)), support
+
+
+def test_left_gap_uses_only_five_supported_frames_toward_anchor():
+    points, evidence = fragments()
+    points[20:, 1] += 9000
+    indices, predicted, slope = next(left_gap_predictions(points, evidence, 19))
+    np.testing.assert_array_equal(indices, np.arange(7, 15))
+    np.testing.assert_allclose(predicted, 109000 + (15 - indices) * 3000)
+    assert slope == pytest.approx(-30e6)
+    assert not list(left_gap_predictions(points, evidence, 18))
+    evidence[17] = .1
+    assert not list(left_gap_predictions(points, evidence, 19))
+
+
+def test_left_gap_search_preserves_right_steps(monkeypatch):
+    sr = 384000
+    times = .001 + np.arange(36) * 28 / sr
+    freqs = np.arange(20000, 110000, 750.)
+    evidence = np.zeros((len(freqs), len(times)))
+    evidence[90, :12] = 1.
+    for col in range(20, len(times)):
+        evidence[90 - 2 * (col - 20), col] = 1.
+    evidence[74, 28] = 2.
+    monkeypatch.setattr(tracker, "reassigned_spectrogram", lambda *a, **kw: dict(
+        times_s=times, freqs_hz=freqs, stft_power=evidence,
+        reassigned_power=evidence, snr_db=evidence * 32, valid_fraction=1.))
+    monkeypatch.setattr(tracker, "build_tuned_evidence", lambda *a: evidence)
+    opts = dict(time_mid=times[28], duration=.005, seed_freq_hz=freqs[74],
+                complete_ends=False, trim_weak_tail=False, trim_echo_rebound=False)
+    audio = np.zeros(sr // 100)
+    opts["cone_khz_per_ms"] = None
+    old = tracker.track_reassigned_ridge(audio, sr, **opts)
+    new = tracker.track_reassigned_ridge(audio, sr, left_gap_radius_khz=3, **opts)
+    assert old[0, 0] == times[0]
+    assert new[0, 0] == times[20]
+    np.testing.assert_array_equal(new[new[:, 0] >= times[28]], old[28:])
 
 
 @pytest.mark.parametrize("anchor,keep", [(3, slice(None, 8)), (19, slice(15, None))])

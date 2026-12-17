@@ -8,6 +8,15 @@ from __future__ import annotations
 import numpy as np
 from scipy.ndimage import gaussian_filter, map_coordinates
 from scipy.signal import stft
+from .gap_alignment import project_cone
+
+
+def _cone_seed(ordered, support_at):
+    """Only supported samples can move the apex or influence the fitted slope."""
+    if support_at is None:
+        raise ValueError("cone search requires support_at(frequency_time_pairs)")
+    good = ordered[support_at(ordered[:, [1, 0]]) >= .26]
+    return list(good[-5:, :2])
 
 
 def extend_ridge_edges(y, sr, curve, *, bounds_s, n_fft=512, hop=24,
@@ -16,13 +25,14 @@ def extend_ridge_edges(y, sr, curve, *, bounds_s, n_fft=512, hop=24,
                        max_weak_frames=2, slope_momentum=0.75,
                        min_extension_points=5,
                        extend_left=True, extend_right=True,
-                       return_diagnostics=False):
+                       return_diagnostics=False, cone_khz_per_ms=None, support_at=None):
     """Complete a partial descending-FM ridge from a bounded signal region.
 
     Candidate points must follow an extrapolated local slope and match a
     strong local STFT SNR. The original points and amplitudes are unchanged.
     Small isolated apparent extensions are discarded. Optional diagnostics
-    report the number of points added on each side.
+    report the number of points added on each side. In cone mode, supply
+    support_at for sampling Evidence at (frequency_hz, time_s) coordinates.
     """
     x = np.asarray(y)
     path = np.asarray(curve, dtype=float)
@@ -86,6 +96,11 @@ def extend_ridge_edges(y, sr, curve, *, bounds_s, n_fft=512, hop=24,
             seed = path[-min(6, len(path)):]
             edge = path[-1]
             stop = right_bound
+        if cone_khz_per_ms is not None:
+            history = _cone_seed(path[::direction], support_at)
+            if len(history) < 5:
+                return []
+            seed = np.asarray(history)
         fit_t = seed[:, 0] * 1000
         slope = float(
             np.polyfit(fit_t - fit_t[0], seed[:, 1], 1)[0] * 1000
@@ -107,11 +122,18 @@ def extend_ridge_edges(y, sr, curve, *, bounds_s, n_fft=512, hop=24,
             if (tj - last_time) * direction <= 0:
                 continue
             pred = last_freq + slope * (tj - last_time)
-            candidate = np.flatnonzero(
-                abs(freqs - pred) <= search_radius_khz * 1000
-            )
+            radius = search_radius_khz * 1000
+            if cone_khz_per_ms is not None:
+                pred, width = project_cone(history, tj, cone_khz_per_ms)
+                radius = min(radius, width)
+            candidate = np.flatnonzero(abs(freqs - pred) <= radius)
             if not len(candidate):
-                break
+                if cone_khz_per_ms is None:
+                    break
+                missing += 1
+                if missing > max_weak_frames:
+                    break
+                continue
             scores = (
                 snr[candidate, j] - frequency_penalty *
                 ((freqs[candidate] - pred) / 1000) ** 2
@@ -125,8 +147,9 @@ def extend_ridge_edges(y, sr, curve, *, bounds_s, n_fft=512, hop=24,
                 # A weak frame can be BRIDGED when a coherent ridge resumes,
                 # but must never become a returned trajectory point itself.
                 continue
-            missing = 0
             near = np.arange(max(0, best - 2), min(len(freqs), best + 3))
+            if cone_khz_per_ms is not None:
+                near = near[abs(freqs[near] - pred) <= radius]
             weights = np.maximum(0, snr[near, j] - 1) * np.exp(
                 -.5 * ((freqs[near] - freqs[best]) / 2500) ** 2
             )
@@ -134,18 +157,26 @@ def extend_ridge_edges(y, sr, curve, *, bounds_s, n_fft=512, hop=24,
                 float(freqs[best]) if not weights.sum()
                 else float(np.dot(freqs[near], weights) / weights.sum())
             )
+            if cone_khz_per_ms is not None:
+                if support_at([[next_freq, tj]])[0] < .26:
+                    missing += 1
+                    weak_skipped["left" if direction == -1 else "right"] += 1
+                    if missing > max_weak_frames:
+                        break
+                    continue
+                history = [*history[-4:], (tj, next_freq)]
+            missing = 0
             # Enforce the chirp's direction but permit small local jitter.
             if direction < 0 and next_freq < last_freq - 750:
                 break
             if direction > 0 and next_freq > last_freq + 750:
                 break
-            observed_slope = (
-                (next_freq - last_freq) / (tj - last_time)
-            )
-            slope = (
-                slope_momentum * slope + (1 - slope_momentum) *
-                np.clip(observed_slope, -120e6, -.1e6)
-            )
+            if cone_khz_per_ms is None:
+                observed_slope = (next_freq - last_freq) / (tj - last_time)
+                slope = (
+                    slope_momentum * slope + (1 - slope_momentum) *
+                    np.clip(observed_slope, -120e6, -.1e6)
+                )
             saved.append([
                 tj, next_freq, float(np.sqrt(power[best, j] / scale))
             ])
@@ -179,7 +210,8 @@ def extend_ridge_edges(y, sr, curve, *, bounds_s, n_fft=512, hop=24,
 
 def extend_ridge_along_normal(curve, *, times_s, freqs_hz, evidence,
                               snr_db, stft_power, min_snr_db,
-                              max_weak_frames, min_extension_points=5):
+                              max_weak_frames, min_extension_points=5,
+                              cone_khz_per_ms=None, support_at=None):
     """Extend a descending ridge on the same evidence grid used for trimming."""
     dt_ref, df_ref = 0.0005, 5000.0
     hop = float(times_s[1] - times_s[0])
@@ -191,7 +223,11 @@ def extend_ridge_along_normal(curve, *, times_s, freqs_hz, evidence,
     def side(direction):
         ordered = curve if direction == 1 else curve[::-1]
         history = list(ordered[-4:, :2])
-        last_time, last_freq = history[-1]
+        last_time, last_freq = ordered[-1, :2]
+        if cone_khz_per_ms is not None:
+            history = _cone_seed(ordered, support_at)
+            if len(history) < 5:
+                return [], 0
         edge = last_time
         frames = times_s[::direction]
         saved = []
@@ -199,7 +235,7 @@ def extend_ridge_along_normal(curve, *, times_s, freqs_hz, evidence,
         for center in frames[(frames - edge) * direction > 0]:
             if (center - last_time) * direction <= 0:
                 continue
-            fit_t, fit_f = np.asarray(history[-4:]).T
+            fit_t, fit_f = np.asarray(history).T
             slope = np.polyfit((fit_t - last_time) / dt_ref, fit_f / df_ref, 1)[0]
             if slope >= -0.01:
                 break
@@ -207,7 +243,10 @@ def extend_ridge_along_normal(curve, *, times_s, freqs_hz, evidence,
             radius = min(0.6, hop / (2 * dt_ref * normal[0]))
             steps = offsets * radius
             sample_t = center + steps * normal[0] * dt_ref
-            predicted_f = last_freq + slope * (center - last_time) * df_ref / dt_ref
+            if cone_khz_per_ms is not None:
+                predicted_f, _ = project_cone(history, center, cone_khz_per_ms)
+            else:
+                predicted_f = last_freq + slope * (center - last_time) * df_ref / dt_ref
             sample_f = predicted_f + steps * normal[1] * df_ref
             valid = (
                 ((sample_t - last_time) * direction > 0)
@@ -223,6 +262,9 @@ def extend_ridge_along_normal(curve, *, times_s, freqs_hz, evidence,
             support = map_coordinates(evidence, coords, order=1)
             local_snr = map_coordinates(snr_db, coords, order=1)
             valid &= (support > 0) & (local_snr >= min_snr_db)
+            if cone_khz_per_ms is not None:
+                axis, width = project_cone(history, sample_t, cone_khz_per_ms)
+                valid &= (abs(sample_f - axis) <= width) & (support >= .26)
             if not valid.any():
                 missing += 1
                 skipped += 1
@@ -234,7 +276,7 @@ def extend_ridge_along_normal(curve, *, times_s, freqs_hz, evidence,
             power = map_coordinates(stft_power, np.asarray(coords)[:, best:best + 1],
                                     order=1)[0]
             saved.append((last_time, last_freq, np.sqrt(power / power_scale)))
-            history = [*history[-3:], (last_time, last_freq)]
+            history = [*history[1:], (last_time, last_freq)]
             missing = 0
         return (saved if len(saved) >= min_extension_points else []), skipped
 

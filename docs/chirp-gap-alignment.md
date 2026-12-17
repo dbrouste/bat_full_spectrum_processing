@@ -1,7 +1,8 @@
 # Alignment of descending FM fragments
 
 This branch enables `check_gap_alignment` in `track_reassigned_ridge`.
-Pass `check_gap_alignment=False` to replay the original tracking behavior.
+Pass `check_gap_alignment=False, cone_khz_per_ms=None` to disable both
+the alignment check and the bidirectional search cone.
 The detector and the association of candidates with manual labels are unchanged.
 
 After sub-bin localization and before edge completion, sample tuned Evidence
@@ -34,6 +35,37 @@ onset points diverted by the discarded path. Preserve the existing right path
 up to any right cut. Bound edge completion to prevent reconnection. The
 discarded segment does not create another detection. The `gap_alignment`
 diagnostic lists rejected gaps, fitted slopes, offsets and margins.
+
+## Bidirectional search cone
+
+The tracker uses `cone_khz_per_ms=20` by default in both directions.
+Pass `cone_khz_per_ms=None` to restore the behavior of a2e9d6a.
+For the fixed-width left-only experiment, also set `left_gap_radius_khz=3`.
+
+Use the last five supported points to estimate a least-squares slope.
+Project from the last observation in the search direction. At elapsed
+time d milliseconds the half-width is d times the configured rate in
+kHz. The cone is narrow near its apex and widens across a dropout.
+
+For an internal run of at least three frames below 0.26, require five
+consecutive supported frames on the anchor side. Constrain the missing
+frames and the first possible reconnection. If the existing path leaves
+the cone, replay the affected direction with the preceding path fixed.
+The right replay uses global optimization over the original right span.
+The left replay is applied after the tail checks to avoid changing the
+end solely because the length of the left segment changed.
+
+For edge completion, a new point must pass the existing SNR check and
+reach 0.26 Evidence before it updates the five-point fit. The STFT
+search retains its 10 kHz outer limit. Without five supported points
+there is no cone extension. A point already in the original path is
+not an extension candidate. This mode does not enable the V1 stop rule.
+
+Compared with a2e9d6a on 401 calibration matches, rate 20 changed 20
+trajectories. Mean start, end and tracking scores went from 51.693,
+31.294 and 92.108 to 52.378, 31.721 and 92.125. An otherwise identical
+fixed ±3 kHz search in both directions scored 52.065, 31.709 and 92.120.
+The differences are exploratory and include individual regressions.
 
 ## Calibration against develop 77db994
 

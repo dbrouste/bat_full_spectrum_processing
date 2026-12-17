@@ -2,6 +2,50 @@
 import numpy as np
 
 
+def project_cone(history, times, cone_khz_per_ms):
+    """Project in either time direction from the last supported observation."""
+    points = np.asarray(history)[-5:, :2]
+    origin, frequency = points[-1]
+    x = points[:, 0] - origin
+    x -= x.mean()
+    slope = np.dot(x, points[:, 1] - frequency) / np.dot(x, x)
+    delta = times - origin
+    return frequency + slope * delta, abs(delta) * (cone_khz_per_ms * 1e6)
+
+
+def gap_cones(curve, support, pivot, direction, cone_khz_per_ms):
+    """Bound the missing frames and first reconnection, looking away from pivot."""
+    indices = np.arange(len(curve))[pivot::direction]
+    weak = np.asarray(support)[indices] < .26
+    runs = np.flatnonzero(np.diff(np.r_[False, weak, False])).reshape(-1, 2)
+    for begin, end in runs:
+        if end - begin < 3 or begin < 5 or weak[begin-5:begin].any():
+            continue
+        history = curve[indices[begin-5:begin]]
+        gap = indices[begin:end+1]
+        center, radius = project_cone(history, curve[gap, 0], cone_khz_per_ms)
+        yield gap, center, radius
+
+
+def left_gap_predictions(curve, support, anchor_index, threshold=0.26):
+    """Predict through low-support runs from the last five reliable frames.
+
+    Paths are chronological. The backward scan starts at the anchor. Include
+    the first possible reconnection on the far side of each gap.
+    """
+    weak = np.asarray(support[:anchor_index + 1]) < threshold
+    runs = np.flatnonzero(np.diff(np.r_[False, weak, False])).reshape(-1, 2)
+    for start, stop in runs[::-1]:
+        if stop - start < 3 or stop + 5 > len(weak) or weak[stop:stop + 5].any():
+            continue
+        fit = curve[stop:stop + 5, :2]
+        x = fit[:, 0] - fit[0, 0]
+        slope, intercept = np.polyfit(x, fit[:, 1], 1)
+        indices = np.arange(max(0, start - 1), stop)
+        predicted = intercept + slope * (curve[indices, 0] - fit[0, 0])
+        yield indices, predicted, slope
+
+
 def _project(points, midpoint_ms):
     """Theil–Sen line in ms and kHz, centered at the gap midpoint."""
     t = points[:, 0] * 1000 - midpoint_ms
