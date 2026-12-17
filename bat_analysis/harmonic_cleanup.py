@@ -18,6 +18,7 @@ class CleanupConfig:
     overrun_ms: float = .20
     evidence_min: float = .25
     snr_min_db: float = 10.
+    max_overrun_ms: float = .40
 
     def __post_init__(self):
         if not all(np.isfinite(v) and v > 0 for v in asdict(self).values()):
@@ -72,8 +73,8 @@ def _match(child, parent, cfg):
 def diagnose_h2(h2, parents, config=CleanupConfig()):
     """Compare one putative H2 with all plausible H1s, keyed by identifier.
 
-    The proposed index is inclusive. A missing/ambiguous association or a
-    strong overrun without a break never results in a shorter proposal.
+    The proposed index is inclusive. Only a unique parent permits a cut.
+    An earlier acoustic break takes precedence over the hard time limit.
     """
     t, f, ev, snr = child = _track(h2)
     matches = {}
@@ -92,6 +93,10 @@ def diagnose_h2(h2, parents, config=CleanupConfig()):
     key, (parent, (lock, delta, coherent, slope)) = next(iter(matches.items()))
     end = float(parent[0, -1])
     overrun = float(t[-1] - end)
+    # Keep a sample exactly on the boundary, including one ULP of rounding
+    # from converting absolute timestamps to milliseconds.
+    limit = np.nextafter(end + config.max_overrun_ms, np.inf)
+    last_allowed = int(np.searchsorted(t, limit, side="right")) - 1
     weak = ~_supported(ev, snr, config)
     divergent = abs(delta) > config.tolerance_khz
     result.update(parent_id=key, parent_end_ms=end, overrun_ms=overrun,
@@ -120,13 +125,18 @@ def diagnose_h2(h2, parents, config=CleanupConfig()):
                               and t[start] <= end + config.overrun_ms):
             continue
         k = start-1
-        if t[k] - t[0] < config.lock_ms:
+        if k > last_allowed or t[k] - t[0] < config.lock_ms:
             break
         return dict(result, action="propose_trim",
                     reason="frequency_divergence" if drift else "weak_gap_and_overrun",
                     proposed_index=k, proposed_end_ms=float(t[k]),
                     proposed_frequency_khz=float(f[k]), removed_ms=float(t[-1]-t[k]),
                     break_start_ms=float(t[start]), confirmed_ms=float(t[j]))
+    if last_allowed < len(t)-1:
+        return dict(result, action="propose_trim", reason="max_overrun",
+                    proposed_index=last_allowed, proposed_end_ms=float(t[last_allowed]),
+                    proposed_frequency_khz=float(f[last_allowed]),
+                    removed_ms=float(t[-1]-t[last_allowed]))
     if overrun > config.overrun_ms:
         return dict(result, action="review", reason="unconfirmed_overrun")
     return dict(result, reason="no_confirmed_break")

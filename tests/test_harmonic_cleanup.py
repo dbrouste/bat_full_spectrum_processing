@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pytest
 
-from bat_analysis.harmonic_cleanup import clean_h2_tracks, diagnose_h2
+from bat_analysis.harmonic_cleanup import CleanupConfig, clean_h2_tracks, diagnose_h2
 from bat_analysis import reassignment_tracking
 from benchmark.harmonic_cleanup import main
 
@@ -38,10 +38,12 @@ def test_divergence_inside_parent():
 
 
 @pytest.mark.parametrize("case", ["early", "short_overrun", "strong", "recovery",
-                                  "brief", "ambiguous", "unrelated", "late_gap"])
+                                  "brief", "ambiguous", "unrelated"])
 def test_no_cut(case):
     parent, child = tracks()
     parents = {1: parent}
+    if case in ("strong", "recovery", "brief"):
+        child = child[:28]  # 0.35 ms beyond the parent
     if case == "early":
         child = child[:17]
     elif case == "short_overrun":
@@ -56,8 +58,6 @@ def test_no_cut(case):
         parents[2] = parent.copy()
     elif case == "unrelated":
         child[:, 1] -= 20
-    elif case == "late_gap":
-        child[-5:, 2] = .1
     report = diagnose_h2(child, parents)
     assert report["removed_ms"] == 0
     assert report["proposed_index"] == len(child)-1
@@ -65,6 +65,34 @@ def test_no_cut(case):
         assert report["action"] == "review"
     if case in ("ambiguous", "unrelated"):
         assert report["reason"] == ("ambiguous" if case == "ambiguous" else "unmatched")
+
+
+def test_hard_limit_includes_boundary_and_rejects_next_point():
+    parent, child = tracks()
+    for points in (parent, child):
+        points[:, 0] += 7624.
+    assert diagnose_h2(child[:29], {1: parent})["action"] == "review"
+    report = diagnose_h2(child[:30], {1: parent})
+    assert report["reason"] == "max_overrun"
+    assert report["proposed_end_ms"] == child[28, 0]
+    assert report["proposed_end_ms"] == pytest.approx(parent[-1, 0] + .4, abs=1e-9)
+
+
+@pytest.mark.parametrize("gap", ["none", "brief", "late"])
+def test_hard_limit_keeps_last_observation_before_deadline(gap):
+    parent, child = tracks()
+    child[:, 0] += .01  # No sample at 1.65 ms.
+    if gap == "brief":
+        child[22, 2] = .1
+    elif gap == "late":
+        child[-5:, 2] = .1
+    cuts = {}
+    cleaned = clean_h2_tracks({1: parent, 2: child}, diagnostics=cuts)
+    assert cuts[2]["reason"] == "max_overrun"
+    np.testing.assert_array_equal(cleaned[2], child[:28])
+    np.testing.assert_array_equal(cleaned[1], parent)
+    assert diagnose_h2(cleaned[2], {1: parent})["removed_ms"] == 0
+    assert diagnose_h2(child, {1: parent}, CleanupConfig(max_overrun_ms=.8))["action"] == "review"
 
 
 def test_cli_read_only(tmp_path):
