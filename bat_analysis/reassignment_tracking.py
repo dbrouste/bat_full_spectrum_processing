@@ -4,6 +4,8 @@ The second-order dynamic program retains slope continuity, in contrast to the
 previous greedy maximum follower. Detector seeds remain optional.
 """
 from __future__ import annotations
+
+from statistics import median
 import numpy as np
 import time
 from scipy.interpolate import RegularGridInterpolator
@@ -59,33 +61,45 @@ def build_tuned_evidence(regular, reassigned, snr):
     return evidence
 
 
+_NORMAL_U = np.linspace(-1.0, 1.0, 81)
+_NORMAL_NEAR = abs(_NORMAL_U) <= .125
+_NORMAL_LEFT = _NORMAL_U <= -.7
+_NORMAL_RIGHT = _NORMAL_U >= .7
+
 def _normal_ridge_profile(interpolate, time_s, freq_hz, velocity, dt, df):
     """Local Evidence peak, flank contrast and FWHM in kHz-equivalent.
 
     Fixed metric: 0.5 ms = 5 kHz. Evidence is the tracker score, not power.
     No extrapolation; missing flanks/crossings give None, not zero.
     """
-    dt_ref, df_ref = 0.0005, 5000.0
+    positions = _normal_positions(time_s, freq_hz, velocity, dt, df)
+    return _normal_summary(interpolate(positions))
+
+def _normal_positions(time_s, freq_hz, velocity, dt, df):
+    dt_ref, df_ref = .0005, 5000.
     slope = -velocity * df / dt * dt_ref / df_ref
     normal = np.array([-slope, 1.0]) / np.hypot(slope, 1.0)
-    u = np.linspace(-1.0, 1.0, 81)
-    samples = interpolate(np.column_stack((
+    u = _NORMAL_U
+    return np.column_stack((
         freq_hz + u * normal[1] * df_ref,
         time_s + u * normal[0] * dt_ref,
-    )))
+    ))
+
+def _normal_summary(samples):
+    u = _NORMAL_U
     result = {"evidence": float(samples[40]), "peak_evidence": None,
               "contrast": None, "width_khz_eq": None}
     # Allow a small sub-bin displacement, not a jump to another ridge.
-    near = np.flatnonzero((abs(u) <= 0.125) & np.isfinite(samples))
+    near = np.flatnonzero(_NORMAL_NEAR & np.isfinite(samples))
     if not len(near):
         return result
     peak = int(near[np.argmax(samples[near])])
     result["peak_evidence"] = float(samples[peak])
-    left = samples[u <= -0.7]
-    right = samples[u >= 0.7]
+    left = samples[_NORMAL_LEFT]
+    right = samples[_NORMAL_RIGHT]
     if not (np.isfinite(left).all() and np.isfinite(right).all()):
         return result
-    floor = float((np.median(left) + np.median(right)) / 2)
+    floor = float((median(left) + median(right)) / 2)
     contrast = float(samples[peak] - floor)
     if contrast <= 0:
         return result
@@ -114,7 +128,7 @@ def _branch_profile_summary(points):
     for key in ("evidence", "peak_evidence", "contrast", "width_khz_eq"):
         values = [p[key] for p in points if p[key] is not None
                   and np.isfinite(p[key])]
-        summary[key] = float(np.median(values)) if values else None
+        summary[key] = float(median(values)) if values else None
         summary[key + "_n"] = len(values)
     return summary
 
@@ -817,17 +831,31 @@ def track_reassigned_ridge(
                                     vv = int(np.argmax(opts))
                                 rr = int(next_rows[rr, vv])
                                 cc = anchor_col + j + 1
-                                point = _normal_ridge_profile(
-                                    interpolate, t[cc], freqs[rr], vv, dt, df)
-                                point.update(time_s=float(t[cc]), freq_hz=float(freqs[rr]),
-                                             velocity_bins=int(vv))
-                                points.append(point)
+                                points.append((t[cc], freqs[rr], vv))
                             candidates.append(dict(
                                 velocity_bins=int(v0), selected=bool(v0 == velocity),
                                 role=("continuation" if v0 == continuation else
                                       "descending" if v0 > continuation else "other"),
-                                original_score=float(options[v0]), points=points,
-                                **_branch_profile_summary(points)))
+                                original_score=float(options[v0]), points=points))
+                        # Alternatives can share a point. Sample each unique normal
+                        # once, then restore the original order within each path.
+                        unique_points = dict.fromkeys(
+                            point for candidate in candidates for point in candidate["points"]
+                        )
+                        positions = np.concatenate([
+                            _normal_positions(*point, dt, df) for point in unique_points
+                        ])
+                        profiles = interpolate(positions).reshape(-1, len(_NORMAL_U))
+                        for point, samples in zip(unique_points, profiles):
+                            unique_points[point] = _normal_summary(samples)
+                        for candidate in candidates:
+                            points = [
+                                dict(unique_points[point], time_s=float(point[0]),
+                                     freq_hz=float(point[1]), velocity_bins=int(point[2]))
+                                for point in candidate["points"]
+                            ]
+                            candidate["points"] = points
+                            candidate.update(_branch_profile_summary(points))
                         original_velocity = velocity
                         if ridge_preference_config is not None:
                             proposed = _prefer_descending(candidates, ridge_preference_config, seed_profile)
