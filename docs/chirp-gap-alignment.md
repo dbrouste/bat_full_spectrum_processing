@@ -36,6 +36,16 @@ up to any right cut. Bound edge completion to prevent reconnection. The
 discarded segment does not create another detection. The `gap_alignment`
 diagnostic lists rejected gaps, with slopes, offsets and margins for geometric cuts.
 
+## Isolated support inside a left gap
+
+If the original checks make no cut, retry the geometric check when one
+supported frame follows at least three consecutive weak frames and the next
+frame is weak and strictly before the anchor. Treat each such isolated frame
+as zero Evidence for this retry only. This gives the slope fit a chance to
+use the supported flank beyond the entire gap. The same slope, offset and
+minimum duration checks still apply. The original Evidence, the level check
+and the search cone remain unchanged.
+
 ## Faint fragments before a gap
 
 An aligned fragment can still be separated from the main sweep by a long

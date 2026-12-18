@@ -65,10 +65,31 @@ def trim_misaligned_bridges(curve, support, anchor_s, min_duration_s, *,
     Check flat bridges geometrically in both directions. On the left only,
     also compare peak amplitudes across longer gaps, even for aligned ridges.
     """
-    events = []
     if len(curve) < 13 or not curve[0, 0] <= anchor_s <= curve[-1, 0]:
-        return curve, events
-    weak = np.asarray(support) < 0.26
+        return curve, []
+    support = np.asarray(support)
+    weak = support < 0.26
+    kept, cuts = _trim_bridges(curve, support, weak, anchor_s, min_duration_s,
+                               max_gap_frames, left_fragment_min_db)
+    if cuts:
+        return kept, cuts
+
+    # A single supported frame can split a dropout and invalidate the
+    # slope fit on the anchor side. Retry only the geometric check.
+    isolated = np.flatnonzero(weak[:-2] & ~weak[1:-1] & weak[2:]) + 1
+    spikes = [i for i in isolated if i >= 3 and weak[i-3:i].all()
+              and curve[i+1, 0] < anchor_s]
+    if not spikes:
+        return kept, cuts
+    adjusted = support.copy()
+    adjusted[spikes] = 0.
+    return _trim_bridges(curve, adjusted, adjusted < 0.26, anchor_s, min_duration_s,
+                         max_gap_frames, left_fragment_min_db=None)
+
+
+def _trim_bridges(curve, support, weak, anchor_s, min_duration_s,
+                  max_gap_frames, left_fragment_min_db):
+    events = []
     runs = np.flatnonzero(np.diff(np.r_[False, weak, False])).reshape(-1, 2)
     lo, hi = 0, len(curve)
     for start, stop in runs:

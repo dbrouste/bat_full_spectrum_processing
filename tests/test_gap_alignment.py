@@ -111,6 +111,46 @@ def test_parallel_displaced_fragments_keep_only_anchor_side(anchor, keep):
     assert cuts[0]["offset_khz"] > cuts[0]["tolerance_khz"]
 
 
+def test_isolated_support_inside_left_gap_retries_alignment_without_changing_evidence():
+    points, evidence = fragments()
+    evidence[13] = .272
+    original = evidence.copy()
+    result, cuts = trim_misaligned_bridges(points, evidence, points[19, 0], .0005)
+    np.testing.assert_array_equal(result, points[15:])
+    np.testing.assert_array_equal(evidence, original)
+    assert len(cuts) == 1
+    assert cuts[0]["gap_s"] == pytest.approx(points[[7, 15], 0])
+    assert cuts[0]["offset_khz"] == pytest.approx(24.)
+
+
+@pytest.mark.parametrize("anchor,spikes", [(3, [13]), (14, [13]), (19, [12, 13])])
+def test_retry_needs_one_isolated_frame_after_three_weak_frames_left_of_anchor(anchor, spikes):
+    points, evidence = fragments()
+    evidence[spikes] = .272
+    result, cuts = trim_misaligned_bridges(points, evidence, points[anchor, 0], .0005)
+    assert not cuts
+    np.testing.assert_array_equal(result, points)
+
+
+def test_existing_geometric_cut_keeps_its_original_edges():
+    points, evidence = fragments()
+    evidence[10] = .272  # only two weak frames precede this point
+    result, cuts = trim_misaligned_bridges(points, evidence, points[19, 0], .0005)
+    np.testing.assert_array_equal(result, points[15:])
+    assert len(cuts) == 1
+    assert cuts[0]["gap_s"] == pytest.approx(points[[10, 15], 0])
+
+
+def test_isolated_support_retry_does_not_create_a_faint_fragment_cut():
+    points, evidence = fragments()
+    points[:, 1] = 130000 - 30e6 * points[:, 0]
+    points[:8, 2] = .001
+    evidence[11] = .272  # two three-frame gaps, neither qualifies for a level cut
+    result, cuts = trim_misaligned_bridges(points, evidence, points[19, 0], .0005)
+    assert not cuts
+    np.testing.assert_array_equal(result, points)
+
+
 @pytest.mark.parametrize("case", [
     "aligned", "curved", "supported", "weak_flank", "short_gap",
     "anchor_inside", "short_result", "flat", "rising",
